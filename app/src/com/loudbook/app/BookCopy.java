@@ -32,9 +32,10 @@ final class BookCopy {
         SharedPreferences prefs = ctx.getSharedPreferences("lb", Context.MODE_PRIVATE);
         Set<String> done = new HashSet<>(prefs.getStringSet("booksCopied", new HashSet<>()));
         List<PcLink.BookFile> files = new java.util.ArrayList<>();
-        // (deleted on the phone (Books.delete): not copied again, unless the PC makes the file again)
-        Set<String> deleted = prefs.getStringSet("booksDeleted", new HashSet<>());
-        for (PcLink.BookFile f : l.books(15000)) if (!deleted.contains(f.path + "|" + f.bytes)) files.add(f);
+        // (a book deleted on the phone comes back too: "Get chapters" copies all the PC has (he asked, 2026-12-20). The
+        //  list of deleted books older versions kept, which left those books out for good, is dropped.)
+        if (prefs.contains("booksDeleted")) prefs.edit().remove("booksDeleted").apply();
+        files.addAll(l.books(15000));
         // (copied before but gone from the phone since, deleted in a files app or with Loudbook's data: copied again. It said
         //  "all on this phone already" for good)
         Set<String> gone = missing(ctx, files, done);

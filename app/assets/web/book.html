@@ -155,7 +155,7 @@
         r.onclick = () => { if (c.text) call('bookRead', b.name, c.file); else openChapter(b.name, c.file, i === atIdx); };
         list.appendChild(r);
       });
-      // delete from the phone (two taps): the recordings and text; not copied from the PC again
+      // delete from the phone (two taps): the recordings and text; "Get chapters from my PC" brings it back
       const del = document.createElement('button'); del.className = 'btn ghost'; del.textContent = b.text ? 'Delete' : 'Delete recordings';
       let armed = 0;
       del.onclick = () => {
