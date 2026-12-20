@@ -774,7 +774,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
             // (making this book's audio stops first: it went on writing chapters for the deleted book)
             if (svc != null && book.equals(svc.ahead.bookName())) svc.ahead.cancel();
             int n = Books.delete(getApplicationContext(), prefs, book);
-            return "Deleted " + book + " from this phone (" + n + " file" + (n == 1 ? "" : "s") + "). \u201cGet chapters from my PC\u201d won't copy it again unless your PC makes it again.";
+            return "Deleted " + book + " from this phone (" + n + " file" + (n == 1 ? "" : "s") + "). \u201cGet chapters from my PC\u201d brings it back while your PC still has it.";
         }
         /** Makes a whole book's audio ahead on this phone (AheadMaker), chapter by chapter, with the voice and speed set now. */
         @JavascriptInterface public void aheadBook(String key, String book) {

@@ -177,14 +177,11 @@ final class Books {
     }
 
     /**
-     * Deletes a book from this phone: its recordings (MP3s in Audiobooks/<book>/) and its text. What was deleted isn't
-     * copied from the PC again ("booksDeleted": its files as the PC listed them); a chapter the PC makes again (a new file)
-     * is. Returns how many files went.
+     * Deletes a book from this phone: its recordings (MP3s in Audiobooks/<book>/) and its text. The next "Get chapters
+     * from my PC" copies it again if the PC still has it (BookCopy sees its files gone). Returns how many files went.
      */
     static int delete(Context ctx, SharedPreferences prefs, String book) {
         if (!safe(book)) return 0;
-        java.util.Set<String> del = new java.util.HashSet<>(prefs.getStringSet("booksDeleted", new java.util.HashSet<>()));
-        for (String k : prefs.getStringSet("booksCopied", new java.util.HashSet<>())) if (k.startsWith(book + "/")) del.add(k);
         int n = 0;
         // (what was made ahead for its chapters goes too: AheadMaker)
         List<String> urls = new ArrayList<>();
@@ -209,7 +206,7 @@ final class Books {
                 catch (Exception e) { Log.w(TAG, "book: deleting a recording of " + book, e); }
             }
         }
-        prefs.edit().putStringSet("booksDeleted", del).remove("bookAt:" + book).apply();
+        prefs.edit().remove("bookAt:" + book).apply();
         BookAudio.forget(ctx);
         Log.i(TAG, "book: " + book + " deleted from the phone (" + n + " files)");
         return n;
