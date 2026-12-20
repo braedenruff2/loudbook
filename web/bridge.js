@@ -422,7 +422,8 @@
   const style = document.createElement('style');
   style.textContent = `.lb-active{background:rgba(232,170,70,.13)!important;box-shadow:-5px 0 0 rgba(232,170,70,.85)!important;border-radius:3px}
     ::highlight(loudbook-sentence){background-color:rgba(232,170,70,.30)}
-    ::highlight(loudbook-word){background-color:rgba(232,170,70,.55);text-decoration:underline rgba(200,130,30,.9) 2px}`;
+    ::highlight(loudbook-word){background-color:rgba(232,170,70,.55);text-decoration:underline rgba(200,130,30,.9) 2px}` +
+    ((S.profileFor(location.href) || {}).css || '');
   (document.head || document.documentElement).appendChild(style);
 
   // sayText: what the voice is given for a bit of text (for the pronunciation tests)
