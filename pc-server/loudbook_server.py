@@ -30,7 +30,7 @@ you pair can use it:
   python loudbook_server.py forget     unpair every phone
 """
 import base64, collections, datetime, glob, hashlib, hmac, http.server, ipaddress, json, os, secrets, socket, ssl, sys
-import threading, time
+import re, threading, time
 
 os.environ.setdefault("TQDM_DISABLE", "1")       # no progress bars filling the log for every sentence
 
@@ -883,7 +883,42 @@ class Books:
                 if kindle:
                     for n, full in cls.kindle_files(d): files.append({"p": d + "/" + n, "bytes": os.path.getsize(full)})
                 out.append({"name": d, "files": files})
+        # books translated into plain text ("translated\<book>\NNNN - <chapter>.txt"): read by the phone's voice, as text
+        # chapters made from them as they're asked for (a chapter added there shows up on the next "Get chapters")
+        have = {x["name"].lower() for x in out}
+        for name, src in cls.translated():
+            if name.lower() in have: continue
+            files = [{"p": name + "/" + stem + ".text.json", "bytes": len(cls.translated_chapter(name, src, stem))} for stem in cls.translated_stems(src)]
+            if files: out.append({"name": name, "files": files})
         return out
+
+    @classmethod
+    def translated(cls):
+        """[(book name, its folder)] of the books in BOOKS\\translated: the folder's name, each word capitalised."""
+        root = os.path.join(BOOKS, "translated")
+        try: dirs = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+        except OSError: return []
+        return [(cls.safe(" ".join(w[:1].upper() + w[1:] for w in d.split())), os.path.join(root, d)) for d in dirs]
+
+    @classmethod
+    def translated_stems(cls, src):
+        try: return sorted(n[:-4] for n in os.listdir(src) if n.lower().endswith(".txt") and re.match(r"\d{4} - ", n)
+                           and os.path.isfile(os.path.join(src, n)))
+        except OSError: return []
+
+    @classmethod
+    def translated_chapter(cls, name, src, stem):
+        """The text chapter (as tools\\volumes.py writes them) for translated\\<book>\\<stem>.txt: a paragraph a line,
+        its title from its first line ("Chapter 1: X" -> "Chapter 1 - X"), and where the PC's recording of it will be
+        ("<book> (Kokoro)\\<stem>", from a kokoro job made with tools\\kokoro_jobs.py)."""
+        with open(os.path.join(src, stem + ".txt"), encoding="utf-8-sig") as f: text = f.read()
+        blocks = [" ".join(x.split()) for x in text.replace("\r\n", "\n").split("\n") if re.search(r"\w", x)]
+        title = stem[7:]
+        if blocks and re.match(r"(?i)chapter \d+\s*:", blocks[0]): title = re.sub(r"\s*:\s*", " - ", blocks[0], count=1)
+        n = sum(len(b) for b in blocks)
+        data = {"title": title, "seconds": round(n / 15.5), "book": name, "volume": "", "blocks": blocks,
+                "recording": f"{cls.safe(name + ' (Kokoro)')}/{stem[:4]} - {cls.safe(stem[7:], 70)}"}
+        return json.dumps(data, ensure_ascii=False).encode("utf-8")
 
     PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
@@ -899,6 +934,12 @@ class Books:
         """The finished file at p (book folder/file name) inside BOOKS, or None (nothing outside it, nothing half-made)."""
         parts = str(p).replace("\\", "/").split("/")
         if len(parts) != 2 or any(not x or x in (".", "..") for x in parts): return None
+        if parts[1].endswith(".text.json") and not os.path.isdir(os.path.join(BOOKS, parts[0])):
+            # (a translated book's chapter: made from its .txt, see translated_chapter)
+            for name, src in cls.translated():
+                if name == parts[0] and parts[1][:-10] in cls.translated_stems(src):
+                    return ("text", cls.translated_chapter(name, src, parts[1][:-10]))
+            return None
         if parts[1].lower().endswith(".epub"):
             # (a Kindle book: only one listed for that book, from its Kindle folder)
             return dict(cls.kindle_files(parts[0])).get(parts[1])
@@ -1642,6 +1683,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             from urllib.parse import parse_qs
             f = Books.file_for(parse_qs(self.path.split("?", 1)[1]).get("p", [""])[0])
             if not f: return self.reply(404, {"error": "no such file"})
+            if isinstance(f, tuple):      # (made here: a translated book's chapter)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(f[1])))
+                self.send_header("Cache-Control", "no-store"); self.end_headers()
+                self.wfile.write(f[1]); return
             n = os.path.getsize(f)
             # (a chapter is read whole and the file closed before sending: on Windows a file being sent can't be replaced,
             #  and a slow phone held it open past the studio's wait, leaving new timings beside the old audio)
