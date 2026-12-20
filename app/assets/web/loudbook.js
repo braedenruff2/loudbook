@@ -259,13 +259,26 @@ if (!window.LB) {
       prev: () => null,
     },
     {
+      // www.webnovel.com: .cha-words._font_<chapter id>. The phone gets m.webnovel.com (Dec 2026): no .cha-words, the
+      // text is <p>s in div.styles_content__xxx._font_<chapter id> (other "font" classes there are the font-size slider's,
+      // so only the exact class counts), and no chapter links: next/previous are in its __NEXT_DATA__.
       id: 'webnovel', name: 'WebNovel', hosts: /(^|\.)webnovel\.com$/,
       roots: (doc, url) => {
         const id = (String(url).match(/(\d{8,})\/?(?:[?#].*)?$/) || [])[1];
-        return [(id && q(doc, `.cha-words._font_${id}`)) || q(doc, '.cha-words')];
+        // (with an id in the address only that chapter's text: just after the site's own "Next chapter" button the
+        //  address is the new chapter's while the old text is still on the page)
+        if (id && q(doc, `._font_${id}`)) return [q(doc, `.cha-words._font_${id}`) || q(doc, `._font_${id}`)];
+        if (id && q(doc, '[class*="styles_content__"]')) return [null];
+        return [q(doc, '.cha-words') || qa(doc, 'div[class*="_font_"]').find(e => [...e.classList].some(c => /^_font_\d{8,}$/.test(c))) || null];
       },
-      title: (doc) => txt(q(doc, '.cha-tit h1, h1')),
+      skip: '.para-comment, .j_para_comment_count, .j_open_para_comment',
+      title: (doc) => txt(q(doc, '.cha-tit h1, h1[class*="chapter_title"], h1')),
       fiction: (doc) => (doc.title || '').replace(/\s*-\s*WebNovel\s*$/i, '').split(/\s+Chapter\s+\d/i)[0].trim(),
+      next: (doc, url) => webnovelStep(doc, url, 'next'),
+      prev: (doc, url) => webnovelStep(doc, url, 'pre'),
+      // its pages switch off selecting text (user-select: none): let a long press pick words again
+      css: '.cha-words, .cha-content, [class*="no_select"], [class*="styles_content__"], [class*="_font_"] p' +
+        '{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important}',
     },
     {
       id: 'wuxiaworld', name: 'Wuxiaworld', hosts: /(^|\.)wuxiaworld\.com$/,
@@ -298,6 +311,24 @@ if (!window.LB) {
       prev: (doc, url) => abs(q(doc, 'a.pageNav-jump--prev')?.getAttribute('href'), url),
     },
   ];
+
+  // WebNovel's next / previous chapter: its rel links (www), else the chapter's ids in __NEXT_DATA__ (m.webnovel.com),
+  // as /book/<book id>/<chapter id> on the same host. undefined: the usual links.
+  function webnovelStep(doc, url, dir) {
+    if (q(doc, 'link[rel="next"], link[rel="prev"]')) return undefined;
+    const nd = q(doc, 'script#__NEXT_DATA__');
+    if (!nd) return undefined;
+    let info = null;
+    try { info = JSON.parse(nd.textContent).props.initialProps.pageProps.data.initChapterServer.chapterInfo; } catch { return undefined; }
+    // (after the site's own "Next chapter" button the address changes without a reload and __NEXT_DATA__ is still the
+    //  first chapter's: only this chapter's own info counts)
+    const here = (String(url).match(/(\d{8,})\/?(?:[?#].*)?$/) || [])[1];
+    if (!info || String(info.chapterId) !== here) return undefined;
+    const id = String(info[dir + 'ChapterId'] || '');
+    const book = (new URL(url).pathname.match(/\/book\/(?:[^/]*_)?(\d{8,})(?:\/|$)/) || [])[1];
+    if (!/^\d{8,}$/.test(id) || !book) return null;
+    return new URL(`/book/${book}/${id}`, url).href;
+  }
 
   function ffnStep(doc, url, d) {
     const m = new URL(url).pathname.match(/^\/s\/(\d+)\/(\d+)(\/[^/?#]*)?/);
@@ -1695,7 +1726,8 @@ return { parseFixes, makeSayer, tidy, plainLetters };
   const style = document.createElement('style');
   style.textContent = `.lb-active{background:rgba(232,170,70,.13)!important;box-shadow:-5px 0 0 rgba(232,170,70,.85)!important;border-radius:3px}
     ::highlight(loudbook-sentence){background-color:rgba(232,170,70,.30)}
-    ::highlight(loudbook-word){background-color:rgba(232,170,70,.55);text-decoration:underline rgba(200,130,30,.9) 2px}`;
+    ::highlight(loudbook-word){background-color:rgba(232,170,70,.55);text-decoration:underline rgba(200,130,30,.9) 2px}` +
+    ((S.profileFor(location.href) || {}).css || '');
   (document.head || document.documentElement).appendChild(style);
 
   // sayText: what the voice is given for a bit of text (for the pronunciation tests)

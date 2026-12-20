@@ -314,5 +314,46 @@
   ],
   "next": "https://www.wuxiaworld.com/novel/iron-lotus/il-chapter-8",
   "prev": "https://www.wuxiaworld.com/novel/iron-lotus/il-chapter-6"
+ },
+ {
+  "page": "webnovel-mobile.html",
+  "url": "https://m.webnovel.com/book/sword-of-the-quiet-moon_22110033000123/chapter-89-the-fifth-seal_31122334455667799",
+  "site": "webnovel",
+  "title": "Chapter 89- The Fifth Seal",
+  "fiction": "Sword of the Quiet Moon",
+  "count": 3,
+  "first": "The fifth seal was warm to the touch.",
+  "last": "Lin Yue shook his head and stepped back.",
+  "not": [
+   "power stones",
+   "Serif",
+   "Next chapter",
+   "A A"
+  ],
+  "next": "https://m.webnovel.com/book/22110033000123/31122334455667811",
+  "prev": "https://m.webnovel.com/book/22110033000123/31122334455667788"
+ },
+ {
+  "page": "webnovel-www.html",
+  "url": "https://www.webnovel.com/book/22110033000123/31122334455667811",
+  "site": "webnovel",
+  "title": "Chapter 90: The Sixth Seal",
+  "fiction": "Sword of the Quiet Moon",
+  "count": 2,
+  "first": "The sixth seal hummed like a bee.",
+  "last": "Lin Yue counted to three and pushed.",
+  "not": [
+   "12"
+  ],
+  "next": "https://www.webnovel.com/book/22110033000123/31122334455667822",
+  "prev": "https://www.webnovel.com/book/22110033000123/31122334455667799"
+ },
+ {
+  "page": "webnovel-mobile.html",
+  "url": "https://m.webnovel.com/book/22110033000123/31122334455667811",
+  "site": "webnovel",
+  "count": 0,
+  "next": null,
+  "prev": null
  }
 ]
