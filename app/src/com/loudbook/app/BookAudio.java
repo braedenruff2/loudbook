@@ -33,6 +33,9 @@ final class BookAudio {
 
     static final class Rec {
         final String key; final Uri mp3; final List<String> words = new ArrayList<>(); final List<double[]> times = new ArrayList<>();
+        /** Each sentence's own speed as made (AheadMaker: the PC's natural voice makes 1x whatever speed was asked for, so a
+         *  chapter made ahead at 2.5x can hold 1x sentences); empty: all at madeAt. */
+        final List<Float> made = new ArrayList<>();
         Chapter boundTo; final Map<Integer, Integer> bound = new HashMap<>();
         File pcm; volatile long frames; volatile int rate; volatile boolean done, failed; boolean started;
         volatile long failedAt;
@@ -106,6 +109,9 @@ final class BookAudio {
             if (ss == null || ss.length() == 0) return null;
             Rec r = new Rec("made:" + AheadMaker.key(url), Uri.fromFile(audio));
             r.sid = o.optInt("sid", -1); r.madeAt = (float) o.optDouble("speed", 1);
+            // (made before each sentence kept its own speed, at another speed than 1x: some of its sentences may be 1x
+            //  sound taken for the faster one (the PC's natural voice), so 2.5x played at 1x: not used, made again)
+            if (!AheadMaker.speedsKnown(o)) { Log.i(TAG, "ahead: " + url + " was made before sentences kept their speed: made again"); return null; }
             r.written = o.optLong("frames", 0);
             r.stamp = audio.length() + "-" + audio.lastModified();
             r.who = "made ahead on this phone: Kokoro, " + Voice.name(r.sid) + (Math.abs(r.madeAt - 1f) > 0.01f ? String.format(java.util.Locale.US, " at %.2fx", r.madeAt) : "");
@@ -113,6 +119,7 @@ final class BookAudio {
                 JSONObject x = ss.getJSONObject(i);
                 r.words.add(words(x.optString("text", "")));
                 r.times.add(new double[]{x.optDouble("start", 0), x.optDouble("end", 0)});
+                r.made.add((float) x.optDouble("made", r.madeAt));
             }
             return r;
         } catch (Exception e) { Log.w(TAG, "ahead: reading what was made for " + url, e); return null; }
@@ -225,7 +232,8 @@ final class BookAudio {
             try (RandomAccessFile f = new RandomAccessFile(r.pcm, "r")) { f.seek(from * 2); f.readFully(b); }
             ByteBuffer bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
             for (int k = 0; k < out.length; k++) out[k] = bb.getShort() / 32768f;
-            return new Voice.Clip(out, rate, r.madeAt, System.currentTimeMillis() - t0).from(r.who);
+            float madeAt = at < r.made.size() ? r.made.get(at) : r.madeAt;      // (this sentence's own: see Rec.made)
+            return new Voice.Clip(out, rate, madeAt, System.currentTimeMillis() - t0).from(r.who);
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
         catch (Exception e) { Log.w(TAG, "book: reading the recording", e); return null; }
     }

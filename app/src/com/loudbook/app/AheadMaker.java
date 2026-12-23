@@ -59,13 +59,22 @@ final class AheadMaker {
     static File audioFile(Context ctx, String url) { return new File(dir(ctx), key(url) + ".m4a"); }
     static File infoFile(Context ctx, String url) { return new File(dir(ctx), key(url) + ".json"); }
 
+    /** Each sentence says the speed its sound was made at ("made"), or the chapter was made at 1x (all of it then is).
+     *  Chapters made before 2026-12-21 at another speed don't: the PC's natural voice gave 1x sound for them all the same,
+     *  which played as if 2.5x were 1x. */
+    static boolean speedsKnown(JSONObject o) {
+        if (Math.abs(o.optDouble("speed", 1) - 1) < 0.01) return true;
+        JSONArray ss = o.optJSONArray("sentences");
+        return ss != null && ss.length() > 0 && ss.optJSONObject(0) != null && ss.optJSONObject(0).has("made");
+    }
+
     /** Made already, with this voice and speed? */
     static boolean have(Context ctx, String url, int sid, float speed) {
         File j = infoFile(ctx, url);
         if (!j.isFile() || !audioFile(ctx, url).isFile()) return false;
         try {
             JSONObject o = new JSONObject(new String(java.nio.file.Files.readAllBytes(j.toPath()), StandardCharsets.UTF_8));
-            return o.optInt("sid", -1) == sid && Math.abs(o.optDouble("speed", 1) - speed) < 0.01;
+            return o.optInt("sid", -1) == sid && Math.abs(o.optDouble("speed", 1) - speed) < 0.01 && speedsKnown(o);
         } catch (Exception e) { return false; }
     }
 
@@ -200,7 +209,10 @@ final class AheadMaker {
                 double end = out.frames / (double) RATE;
                 out.write(pad);
                 // (a little of the pause on each side: the decoder may start a few hundredths of a second later)
-                marks.put(new JSONObject().put("text", c.say).put("start", Math.max(0, start - 0.08)).put("end", end + 0.08));
+                // ("made": the speed this sentence's sound is at, which isn't always the one asked for: the PC's natural voice
+                //  makes 1x and the phone speeds it up as it plays)
+                marks.put(new JSONObject().put("text", c.say).put("start", Math.max(0, start - 0.08)).put("end", end + 0.08)
+                    .put("made", Math.round(clip.madeAt * 1000) / 1000.0));
             }
             written = out.frames;
         }

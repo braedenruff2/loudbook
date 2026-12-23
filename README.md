@@ -86,7 +86,8 @@ switches back to the PC on its own.
 encrypted link between your own devices, nothing opened to the internet), has you sign in, and lets the phone in from
 Tailscale's addresses only. On the phone, install Tailscale, sign in with the same account and turn it on. Use the PC
 voice once at home so the phone learns the PC's Tailscale address; after that, when the home Wi-Fi isn't there, it
-reaches the PC through Tailscale by itself (about 170 MB of mobile data an hour). The PC has to be on and awake.
+reaches the PC through Tailscale by itself (about 170 MB of mobile data an hour). "Get chapters from my PC" and the
+Kindle books do the same, so files copy away from home too. The PC has to be on and awake.
 
 **Audiobook studio:** double-click **Open audiobook studio.bat** (the PC voice has to be running). It opens a page in
 your browser, on this PC only: every book the PC records, which chapters are recorded and which are still to come, the
