@@ -1837,7 +1837,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not use_natural:
                     # (the phone's respellings for Kokoro, e.g. heteronym verbs and dashes as pauses, if it sent them)
                     ktext = str(req.get("kokoro_text") or text)[:MAX_TEXT]
-                    pcm, rate = Handler.engine.speak(ktext, sid, speed); made_at = speed; used = "kokoro"
+                    # (a word too short for the natural voice, between its sentences: at 1x like them, so a line of dialogue
+                    #  joined from both ("No!" + the rest) is all at one speed; the phone speeds the whole of it up)
+                    ksp = 1.0 if (n is not None and req.get("engine") == "natural" and n.usable()) else speed
+                    pcm, rate = Handler.engine.speak(ktext, sid, ksp); made_at = ksp; used = "kokoro"
                 return self.reply(200, pcm, "audio/L16", {"X-Sample-Rate": str(rate), "X-Work-Ms": str(int((time.time() - t0) * 1000)),
                                                           "X-Made-At": f"{made_at:.3f}", "X-Engine": used})
             self.reply(404, {"error": "no such thing"})

@@ -1,3 +1,5 @@
+Away from home: 'Get chapters from my PC' and the Kindle books now reach your PC through Tailscale too (Tailscale on, on the phone and the PC). Before, copying only tried the PC's home address, so away from home it got nothing.
+Speed: chapters made ahead with your PC's voice now play at the speed you chose. Before, a chapter made ahead at 2.5x could play at normal speed, and lower settings made it slower than normal. Chapters made ahead before this are made again by themselves.
 Audiobooks: a book you delete on the phone comes back the next time you tap 'Get chapters from my PC' (while your PC still has it). Before, a deleted book was never copied again.
 WebNovel works again on the phone: the phone gets WebNovel's mobile pages, where Loudbook found no text (nothing played, long press did nothing). It now reads them, goes on to the next chapter, and you can long-press to pick where to start (WebNovel had switched off selecting).
 Faster starts: a chapter you open without playing (tapped in the list, or the app reopened where you left off) now has its first sentences ready a moment later, so play starts reading at once.

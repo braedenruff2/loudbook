@@ -583,8 +583,8 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         copyLine = "Asking your PC\u2026";
         new Thread(() -> {
             String r;
-            try { r = BookCopy.copyAll(getApplicationContext(), l, line -> copyLine = line); }
-            catch (Exception e) { Log.w(TAG, "audiobooks", e); r = "Couldn't copy from your PC (" + e.getMessage() + "). It needs your home Wi-Fi and the PC on; anything copied so far is kept."; }
+            try { r = BookCopy.copyAll(getApplicationContext(), PcReach.reach(getApplicationContext()), line -> copyLine = line); }
+            catch (Exception e) { Log.w(TAG, "audiobooks", e); r = "Couldn't copy from your PC: " + e.getMessage() + ". Anything copied so far is kept."; }
             copyLine = r;
             copyBusy = false;
         }, "lb-books").start();
@@ -599,7 +599,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         kindleLine = "Asking your PC\u2026";
         new Thread(() -> {
             try {
-                java.util.List<PcLink.BookFile> fs = BookCopy.kindleFiles(l.books(15000, true));
+                java.util.List<PcLink.BookFile> fs = BookCopy.kindleFiles(PcReach.reach(getApplicationContext()).books(15000, true));
                 org.json.JSONArray a = new org.json.JSONArray();
                 for (PcLink.BookFile f : fs)
                     a.put(new JSONObject().put("p", f.path).put("bytes", f.bytes).put("here", BookCopy.kindleHere(getApplicationContext(), f) != null)
@@ -608,7 +608,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
                 kindleFiles = a;
                 kindleLine = fs.isEmpty() ? "Your PC has no Kindle books beside its audiobooks yet (it looks in the Whizzer Library download's Kindle folder)."
                     : "Tap a book: it's copied to this phone (Download \u203a Loudbook) and handed to the Kindle app (pick Kindle, or Send to Kindle).";
-            } catch (Exception e) { Log.w(TAG, "kindle books", e); kindleLine = "Couldn't ask your PC (" + e.getMessage() + "). It needs your home Wi-Fi and the PC on."; }
+            } catch (Exception e) { Log.w(TAG, "kindle books", e); kindleLine = "Couldn't ask your PC: " + e.getMessage() + "."; }
             kindleBusy = false;
         }, "lb-kindle").start();
     }
@@ -624,7 +624,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         kindleBusy = true;
         new Thread(() -> {
             try {
-                Uri u = BookCopy.kindleCopy(getApplicationContext(), l, ff, line -> kindleLine = line);
+                Uri u = BookCopy.kindleCopy(getApplicationContext(), PcReach.reach(getApplicationContext()), ff, line -> kindleLine = line);
                 kindleLine = "Pick Kindle (or Send to Kindle) to put it in your Kindle library. It's also in Download \u203a Loudbook.";
                 try {
                     org.json.JSONArray a = kindleFiles;
@@ -637,7 +637,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
                     try { startActivity(Intent.createChooser(send, "Send to Kindle")); }
                     catch (Exception e) { kindleLine = "No app here takes it (" + e.getMessage() + "). Install Kindle, or open it from Download \u203a Loudbook."; }
                 });
-            } catch (Exception e) { Log.w(TAG, "kindle book", e); kindleLine = "Couldn't copy it (" + e.getMessage() + "). It needs your home Wi-Fi and the PC on."; }
+            } catch (Exception e) { Log.w(TAG, "kindle book", e); kindleLine = "Couldn't copy it: " + e.getMessage() + "."; }
             kindleBusy = false;
         }, "lb-kindle").start();
     }
@@ -1819,13 +1819,12 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         TextView pcBooksInfo = label("");
         box.addView(pcBooks); box.addView(pcBooksInfo);
         pcBooks.setOnClickListener(v -> {
-            PcLink l = new PcLink(prefs.getString("pcHost", ""), prefs.getInt("pcPort", PcLink.PORT), prefs.getString("pcFp", ""), prefs.getString("pcToken", ""));
             pcBooks.setEnabled(false);
             pcBooksInfo.setText("Asking your PC\u2026");
             new Thread(() -> {
                 String r;
-                try { r = BookCopy.copyAll(getApplicationContext(), l, line -> main.post(() -> pcBooksInfo.setText(line))); }
-                catch (Exception e) { Log.w("Loudbook", "audiobooks", e); r = "Couldn't copy from your PC (" + e.getMessage() + "). It needs your home Wi-Fi; anything copied so far is kept."; }
+                try { r = BookCopy.copyAll(getApplicationContext(), PcReach.reach(getApplicationContext()), line -> main.post(() -> pcBooksInfo.setText(line))); }
+                catch (Exception e) { Log.w("Loudbook", "audiobooks", e); r = "Couldn't copy from your PC: " + e.getMessage() + ". Anything copied so far is kept."; }
                 final String rr = r;
                 main.post(() -> { pcBooksInfo.setText(rr); pcBooks.setEnabled(true); });
             }, "lb-books").start();
