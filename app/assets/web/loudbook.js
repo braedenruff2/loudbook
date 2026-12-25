@@ -1686,7 +1686,8 @@ return { parseFixes, makeSayer, tidy, plainLetters };
     for (let j = 0; j < blocks.length; j++) if (has(j)) return j;
     return i;
   }
-  function highlight(i, text, offset, chunk) {
+  // top: put the sentence at the top of the screen (back from reading mode: it's the one he had got to)
+  function highlight(i, text, offset, chunk, top) {
     unTint();
     const j = blockOf(i, text);
     if (j !== i) offset = 0;                                       // (found elsewhere: look for it from the paragraph's start)
@@ -1707,13 +1708,67 @@ return { parseFixes, makeSayer, tidy, plainLetters };
     //  every piece moved the sentence being read off the screen)
     const r = (markedRange || el).getBoundingClientRect();
     noteScroll();
-    if (!scrolledByHim() && (r.top < 60 || r.bottom > innerHeight - 60)) {
+    if (top) window.scrollBy({ top: r.top - TOP_GAP, behavior: 'auto' });
+    else if (!scrolledByHim() && (r.top < 60 || r.bottom > innerHeight - 60)) {
       if (markedRange) window.scrollBy({ top: r.top - innerHeight / 3, behavior: 'smooth' });
       else el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
     return marked;
   }
   function clear() { unTint(); activeIndex = -1; cur = null; if (canMark) { CSS.highlights.delete('loudbook-sentence'); CSS.highlights.delete('loudbook-word'); } }
+
+  // Reading mode (no voice): where he has got to is the paragraph at the top of the screen, and in a paragraph that starts
+  // above it, the letter at the top line (the app finds the sentence holding it: one cut by the top edge starts just
+  // above). {i, text, n}: the paragraph's number and text, and n = its letters before that point, counted as
+  // markSentence counts them (Chapter.offsetInBlock). i -1 when nothing is on screen.
+  const TOP_GAP = 8;
+  function lettersBefore(el, node, off) {
+    let n = 0, done = false;
+    const walk = (nd) => {
+      for (const c of nd.childNodes) {
+        if (done) return;
+        if (c.nodeType === 3) {
+          const v = c.nodeValue, end = c === node ? Math.min(off, v.length) : v.length;
+          for (let k = 0; k < end; k++) { const l = v.codePointAt(k) > 0xffff ? 2 : 1; if (!/[\s\u200b-\u200d\ufeff]/.test(v[k])) n++; k += l - 1; }
+          if (c === node) { done = true; return; }
+          continue;
+        }
+        if (c.nodeType !== 1) continue;
+        if (c === node) { done = true; return; }
+        if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|BUTTON)$/.test(c.tagName) || hiddenEl(c)) continue;
+        walk(c);
+      }
+    };
+    walk(el);
+    return done ? n : -1;
+  }
+  function topSpot() {
+    for (let i = 0; i < blocks.length; i++) {
+      const el = elOf(blocks[i]);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      const y = TOP_GAP + 4;                                       // (the top line: a paragraph ending above it is read)
+      if (!r.height || r.bottom <= y + 2) continue;
+      let n = 0;
+      if (r.top < TOP_GAP) {
+        const x = Math.min(r.right - 2, Math.max(r.left + 2, 4));
+        let node = null, off = 0;
+        if (document.caretRangeFromPoint) { const c = document.caretRangeFromPoint(x, y); if (c) { node = c.startContainer; off = c.startOffset; } }
+        else if (document.caretPositionFromPoint) { const c = document.caretPositionFromPoint(x, y); if (c) { node = c.offsetNode; off = c.offset; } }
+        // (a place between elements: the one after it)
+        if (node && node.nodeType === 1 && off < node.childNodes.length) { node = node.childNodes[off]; off = 0; }
+        n = node && el.contains(node) ? Math.max(0, lettersBefore(el, node, off)) : 0;
+      }
+      // (several paragraphs in one element: the one holding that letter)
+      let j = i;
+      if (blocks[i].shared) for (let k = i + 1; k < blocks.length && elOf(blocks[k]) === el; k++) if ((blocks[k].base || 0) <= n) j = k;
+      if (blocks[j].shared && blocks[j].base > 0) n -= blocks[j].base;
+      return JSON.stringify({ i: j, text: blocks[j].text || '', n: Math.max(0, n) });
+    }
+    return JSON.stringify({ i: -1, text: '', n: 0 });
+  }
+  // reading mode: open a chapter at the place he got to, without marking it
+  function place(i, text, offset) { const m = highlight(i, text, offset, undefined, true); clear(); return m; }
 
   // tap-and-hold a paragraph -> "read from here" is handled by the app; it asks which block is here
   function blockAt(x, y) {
@@ -1738,7 +1793,7 @@ return { parseFixes, makeSayer, tidy, plainLetters };
     const i = blockAt(x, y);
     return JSON.stringify({ i, text: i >= 0 && blocks[i] ? blocks[i].text : '' });
   }
-  window.LB = { run, titleRepeated, titleNumber, highlight, progress, letterAt, partsOf, clear, blockAt, blockInfo, speakNumbers, words, sayText, at: () => activeIndex, count: () => blocks.length };
+  window.LB = { run, titleRepeated, titleNumber, highlight, progress, letterAt, partsOf, clear, blockAt, blockInfo, topSpot, place, speakNumbers, words, sayText, at: () => activeIndex, count: () => blocks.length };
 })();
 
 }
