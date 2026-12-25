@@ -277,6 +277,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
 
     /** Leaving the app with nothing playing is the moment to swap in a waiting update. */
     @Override protected void onStop() {
+        if (readingMode && movedByHim) { main.removeCallbacks(trackTop); trackTop.run(); }
         super.onStop();
         visible = false;
         if (svc != null) svc.setAppVisible(false);
@@ -536,8 +537,16 @@ public class MainActivity extends Activity implements ReaderService.Listener {
                 }, 1200);
             }
         });
+        // (reading mode: the place he scrolls to is kept, once the page has stood still for a moment)
+        // (only his own scrolling, a finger or a fling after it: not the page placed at his sentence, nor the text made
+        //  bigger: the top line then can end the sentence before his, and each reopening went back one sentence)
+        web.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (!readingMode || android.os.SystemClock.uptimeMillis() - touchAt > 4000) return;
+            movedByHim = true;
+            main.removeCallbacks(trackTop); main.postDelayed(trackTop, 1200);
+        });
         // long-press a paragraph: read from there
-        web.setOnTouchListener((v, e) -> { if (e.getAction() == MotionEvent.ACTION_DOWN) { lastTouchX = e.getX(); lastTouchY = e.getY(); } return false; });
+        web.setOnTouchListener((v, e) -> { touchAt = android.os.SystemClock.uptimeMillis(); if (e.getAction() == MotionEvent.ACTION_DOWN) { lastTouchX = e.getX(); lastTouchY = e.getY(); } return false; });
         web.setOnLongClickListener(v -> {
             // (reading mode: a long press while scrolling does nothing: no reading from there, no text selected)
             if (readingMode) return true;
@@ -935,6 +944,16 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         if (cur != null && !ch.url.equals(cur) && svc != null && svc.isPlaying() && !"kindle".equals(ch.site) && !ch.url.startsWith("text:") && !(cur + "|" + ch.url).equals(pageWarned)) {
             pageWarned = cur + "|" + ch.url;
             svc.trail("page: the page shown (" + cur + ") isn't the chapter being read (" + ch.url + "): no highlight on it");
+        }
+        // (reading mode: the chapter opened is the one he's on now: "Continue" and reopening the app go to it, at his
+        //  place, and the page opens there (unmarked); later places come from his scrolling, see trackTop)
+        if (readingMode && svc != null && !ch.url.equals(placedUrl) && !"kindle".equals(ch.site) && !ch.url.startsWith("text:")
+            && cur != null && ch.url.equals(cur) && pos < ch.size()) {
+            placedUrl = ch.url;
+            movedByHim = false;
+            svc.saveProgress();
+            Chapter.Chunk pc = ch.chunks.get(pos);
+            if (pos > 0 && pc.block >= 0) web.evaluateJavascript("window.LB && LB.place && LB.place(" + pc.block + "," + JSONObject.quote(pc.text) + "," + ch.offsetInBlock(pos) + ")", null);
         }
         if (cur != null && ch.url.equals(cur) && pos < ch.size() && !readingMode) {
             Chapter.Chunk c = ch.chunks.get(pos);
@@ -2158,6 +2177,75 @@ public class MainActivity extends Activity implements ReaderService.Listener {
     /** On: the voice stops, the address bar and player go, the page fills the screen (the bars come back with a swipe),
      *  and the screen stays on. Chapters opened meanwhile aren't read aloud. Back or \u2715 leaves it. */
     void setReadingMode(boolean on) {
+        if (!on && readingMode) { leaveReadingMode(); return; }
+        if (on) { placedUrl = null; movedByHim = false; }
+        applyReadingMode(on);
+    }
+
+    /** The chapter whose place reading mode last opened the page at (each chapter once, not on every place saved). */
+    private String placedUrl;
+    /** Reading mode: he has scrolled the page himself since it was opened at his place (touchAt: his last touch). */
+    private boolean movedByHim;
+    private long touchAt;
+
+    /** Reading mode: where he has got to on the page (the paragraph at the top of the screen; in one that starts above it,
+     *  the sentence cut by the top edge), as a sentence of the chapter, or -1. */
+    private void topOfScreen(java.util.function.BiConsumer<Chapter, Integer> done) {
+        final Chapter pc = pageChapter;
+        String u = web.getUrl();
+        if (pc == null || svc == null || "kindle".equals(pc.site) || pc.url.startsWith("text:") || u == null || !pc.url.equals(u)) { done.accept(null, -1); return; }
+        web.evaluateJavascript("window.LB && LB.topSpot ? LB.topSpot() : ''", r -> {
+            int block, n; String para;
+            try { JSONObject o = new JSONObject(new org.json.JSONArray("[" + r + "]").getString(0)); block = o.optInt("i", -1); para = o.optString("text", ""); n = o.optInt("n", 0); }
+            catch (Exception e) { done.accept(null, -1); return; }
+            if (block < 0 || svc == null) { done.accept(null, -1); return; }
+            Chapter playing = svc.chapter();
+            Chapter c = playing != null && playing.url.equals(pc.url) ? playing : pc;
+            int i = c.firstOfParagraph(para, block);
+            if (i < 0) { done.accept(null, -1); return; }
+            int b = c.chunks.get(i).block;
+            while (i + 1 < c.size() && c.chunks.get(i + 1).block == b && c.offsetInBlock(i + 1) <= n) i++;
+            done.accept(c, i);
+        });
+    }
+
+    /** Reading mode: the place he has scrolled to is where the voice goes on from (saved as he reads). Not while the
+     *  voice is reading aloud (a headset button in reading mode): its own place wins then. */
+    private void keepPlace(Chapter c, int i) {
+        if (c == null || i < 0 || svc == null) return;
+        if (svc.isPlaying() && !svc.isPaused()) return;
+        Chapter now = svc.chapter();
+        if (now == null || !now.url.equals(c.url)) { placedUrl = c.url; svc.setChapter(c, i, false); svc.saveProgress(); return; }
+        if (i == svc.pos()) return;
+        if (svc.isPlaying()) svc.step(i); else svc.seek(i);
+    }
+    private final Runnable trackTop = () -> { if (readingMode) topOfScreen(this::keepPlace); };
+
+    /** Back from reading mode: the voice goes on from the sentence he had got to, and it's lit at the top of the screen. */
+    private void leaveReadingMode() {
+        main.removeCallbacks(trackTop);
+        java.util.function.BiConsumer<Chapter, Integer> back = (c, i) -> {
+            keepPlace(c, i);
+            applyReadingMode(false);
+            if (c == null || i < 0 || svc == null) return;
+            // (after the page has been laid out again: the bars are back and the text size is the normal one)
+            main.postDelayed(() -> {
+                Chapter now = svc == null ? null : svc.chapter();
+                String u = web.getUrl();
+                if (readingMode || now == null || !now.url.equals(c.url) || u == null || !u.equals(c.url)) return;
+                int at = svc.pos();
+                if (at < 0 || at >= now.size()) return;
+                Chapter.Chunk k = now.chunks.get(at);
+                if (k.block >= 0) web.evaluateJavascript("window.LB && LB.highlight(" + k.block + "," + JSONObject.quote(k.text) + "," + now.offsetInBlock(at) + "," + at + ",true)", null);
+            }, 350);
+        };
+        // (not scrolled since the page was opened at his place: that place stands)
+        Chapter pc = pageChapter, sc = svc == null ? null : svc.chapter();
+        if (!movedByHim && pc != null && sc != null && pc.url.equals(placedUrl) && sc.url.equals(pc.url)) back.accept(sc, svc.pos());
+        else topOfScreen(back);
+    }
+
+    private void applyReadingMode(boolean on) {
         readingMode = on;
         prefs.edit().putBoolean("readingMode", on).apply();
         if (on) {
