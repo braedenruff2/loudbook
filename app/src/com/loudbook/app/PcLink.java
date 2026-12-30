@@ -43,6 +43,8 @@ final class PcLink {
     static final String ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
     final String host; final int port; final String fp; final String token;
+    /** How long to wait for the PC to take the connection (shorter when another PC can read instead). */
+    int connectMs = 4000;
 
     PcLink(String host, int port, String fp, String token) { this.host = host; this.port = port; this.fp = fp; this.token = token; }
 
@@ -254,24 +256,38 @@ final class PcLink {
     // ---------------------------------------------------------------- finding the PC
     static final class Found { final String host; final int port; final String fp; final String name; Found(String h, int p, String f, String n) { host = h; port = p; fp = f; name = n; } }
 
+    static String BROADCAST = "255.255.255.255";                  // (tests ask this computer only)
     /** Asks the home network where Loudbook's PC voice is (a UDP broadcast). */
-    static List<Found> discover(int waitMs) {
+    static List<Found> discover(int waitMs) { return discover(waitMs, null); }
+    /** wanted: certificate fingerprints; once all of these have answered, it's done (null: listen the whole time). Asks three times over. */
+    static List<Found> discover(int waitMs, java.util.Set<String> wanted) {
         List<Found> out = new ArrayList<>();
         try (DatagramSocket s = new DatagramSocket()) {
             s.setBroadcast(true);
-            s.setSoTimeout(300);
+            s.setSoTimeout(100);
             byte[] q = "LOUDBOOK?".getBytes(StandardCharsets.US_ASCII);
-            s.send(new DatagramPacket(q, q.length, InetAddress.getByName("255.255.255.255"), PORT + 1));
-            long end = System.currentTimeMillis() + waitMs;
+            long from = System.currentTimeMillis(), end = from + waitMs;
+            int asked = 0;
             byte[] buf = new byte[512];
             while (System.currentTimeMillis() < end) {
+                // (one lost packet used to mean "not there")
+                if (asked < 3 && System.currentTimeMillis() - from >= asked * 300L) {
+                    asked++;
+                    try { s.send(new DatagramPacket(q, q.length, InetAddress.getByName(BROADCAST), PORT + 1)); }
+                    catch (IOException e) { if (asked == 1) return out; }          // (no network at all)
+                }
+                if (wanted != null) {
+                    java.util.Set<String> still = new java.util.HashSet<>(wanted);
+                    for (Found f : out) still.remove(f.fp);
+                    if (still.isEmpty()) break;
+                }
                 DatagramPacket p = new DatagramPacket(buf, buf.length);
                 try { s.receive(p); } catch (java.net.SocketTimeoutException e) { continue; }
                 String j = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
-                if (!"loudbook".equals(str(j, "app"))) continue;
+                if (!"loudbook".equals(str(j, "app")) || str(j, "fp") == null) continue;
                 String h = p.getAddress().getHostAddress();
                 boolean dup = false;
-                for (Found f : out) dup |= f.host.equals(h);
+                for (Found f : out) dup |= f.host.equals(h) && f.fp.equals(str(j, "fp"));
                 if (!dup) out.add(new Found(h, Integer.parseInt(num(j, "port")), str(j, "fp"), str(j, "name")));
             }
         } catch (IOException ignored) { }
@@ -279,7 +295,11 @@ final class PcLink {
     }
 
     // ---------------------------------------------------------------- HTTPS with a pinned certificate
-    private HttpsURLConnection open(String p, String pin, int timeoutMs) throws IOException { return open(host, port, p, pin, null, timeoutMs); }
+    private HttpsURLConnection open(String p, String pin, int timeoutMs) throws IOException {
+        HttpsURLConnection c = open(host, port, p, pin, null, timeoutMs);
+        c.setConnectTimeout(Math.min(timeoutMs, connectMs));
+        return c;
+    }
 
     /** pin: the certificate fingerprint to insist on; null only during pairing, when seen[0] gets it. */
     static HttpsURLConnection open(String host, int port, String p, String pin, String[] seen, int timeoutMs) throws IOException {

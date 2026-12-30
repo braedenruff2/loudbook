@@ -155,6 +155,8 @@ public class ReaderService extends Service {
         ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
         voice.attach(this);
+        // (another PC took over: the main one, back again, needs the list of sentences to record ahead once more)
+        voice.picker().onSwitch = () -> { aheadSent = ""; main.post(this::pcAhead); };
         // (reading mode, text only: the voice isn't loaded until something is read aloud; see setQuiet)
         quiet = prefs.getBoolean("readingMode", false);
         if (!quiet) warmUp();
@@ -177,8 +179,8 @@ public class ReaderService extends Service {
     Voice voice() { return voice; }
     /** Settings changed (paired, turned on or off): try the PC again straight away. */
     void pcChanged() {
-        voice.pcOk = false; voice.pcRetryAt = 0;
-        loader.submit(() -> { voice.checkPc(); main.post(this::state); return null; });
+        voice.picker().reset();
+        loader.submit(() -> { voice.checkPc(true); main.post(this::state); return null; });
         if (voice.pcLink() == null && !voice.localReady()) warmUp();
     }
 
@@ -861,7 +863,9 @@ public class ReaderService extends Service {
         for (String[] p : parts) kinds.append(kinds.length() > 0 ? " " : "").append(p[1]);
         Log.i("LoudbookTest", "two voices: " + parts.size() + " parts, characters in voice " + other + ": " + text.substring(0, Math.min(40, text.length())) + " [" + kinds + "]");
         java.util.List<Voice.Clip> clips = new java.util.ArrayList<>();
-        for (String[] p : parts) clips.add(makeHere(p[0], "q".equals(p[1]) ? other : want, sp));
+        // (one sentence, one PC: a better one that comes back is used from the next sentence on)
+        try { for (String[] p : parts) { clips.add(makeHere(p[0], "q".equals(p[1]) ? other : want, sp)); voice.midSentence.set(true); } }
+        finally { voice.midSentence.set(false); }
         return Voice.join(clips, 0.08);
     }
 
@@ -2449,7 +2453,7 @@ public class ReaderService extends Service {
      * for, so it records them with its best voice while this one plays (it answers from those recordings at once). Main thread.
      */
     void pcAhead() {
-        if (!bestOnPc()) return;
+        if (!bestOnPc() || !voice.mainReads()) return;           // (only the main PC records ahead: a backup reads live)
         final Chapter ch = chapter;
         if (ch == null || "kindle".equals(ch.site) || "text".equals(ch.site) && ch.size() == 0) return;
         final java.util.List<Chapter> chs = new java.util.ArrayList<>();
@@ -2470,7 +2474,7 @@ public class ReaderService extends Service {
         if (key.equals(aheadSent) && System.currentTimeMillis() - aheadSentAt < 10 * 60_000) return;
         aheadSent = key; aheadSentAt = System.currentTimeMillis();
         aheadSender.submit(() -> {
-            PcLink l = voice.pcLink();
+            PcLink l = voice.mainLink();
             if (l == null) return null;
             java.util.List<String[]> items = new java.util.ArrayList<>();
             int letters = 0;
@@ -2902,8 +2906,11 @@ public class ReaderService extends Service {
         if (cloudOn() && !"kindle".equals(ch.site)) b.append("Gemini (online) reads web chapters. ");
         PcLink l = voice.pcLink();
         String pcv = prefs.getString("pcVoice", "");
+        PcPick.Pc on = l == null ? null : voice.picker().current();
+        java.util.List<PcPick.Pc> pcs = voice.pcs();
         if (l != null) b.append("your PC's voice (").append(prefs.getString("pcEngine", "natural")).append(pcv.isEmpty() ? "" : ", your recorded voice").append(")")
-            .append(voice.pcOk ? "" : " — not reachable just now, so the phone reads").append("; ");
+            .append(on == null ? (pcs.size() > 1 ? " — no PC is reachable just now, so the phone reads" : " — not reachable just now, so the phone reads")
+                : pcs.size() > 1 ? " — " + on.label() + " is reading" + (on.fp.equals(pcs.get(0).fp) ? "" : ", with Kokoro, as " + pcs.get(0).label() + " isn't there") : "").append("; ");
         b.append("voice ").append(Voice.name(sid)).append(String.format(java.util.Locale.US, ", speed %.2fx", speed));
         if (twoVoices()) b.append(", what characters say in ").append(Voice.name(dialogueVoice(sid)));
         b.append(".");
