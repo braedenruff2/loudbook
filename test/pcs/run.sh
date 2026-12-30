@@ -13,13 +13,27 @@ log() { adb logcat -d -s Loudbook:* LoudbookTest:* AndroidRuntime:E; }
 mark() { FROM=$(log | wc -l); }
 wait_for() { for i in $(seq 1 "$1"); do if log | tail -n +$((FROM + 1)) | grep -q "$2"; then echo "ok    $3 (${i} s)" | tee -a $R; return; fi; sleep 1; done; echo "FAIL  $3" | tee -a $R; bad=1; }
 shot() { adb shell screencap -p /sdcard/s.png; adb pull /sdcard/s.png "shots/$1.png" > /dev/null; }
-settings() { adb shell am start -n com.loudbook.app/.MainActivity --ez settings true > /dev/null; sleep 4
+# tap_on TEXT: taps the first thing on screen whose text starts so
+dump() { adb shell uiautomator dump /sdcard/u.xml > /dev/null 2>&1; adb shell cat /sdcard/u.xml > "$T/u.xml"; }
+tap_on() { XY=$(python3 - "$T/u.xml" "$1" <<'P'
+import re, sys, html
+for t, b in re.findall(r'text="([^"]*)"[^>]*?bounds="([^"]*)"', open(sys.argv[1], encoding="utf-8").read()):
+    if sys.argv[2] in html.unescape(t):
+        x = list(map(int, re.findall(r'\d+', b))); print((x[0] + x[2]) // 2, (x[1] + x[3]) // 2); break
+P
+); [ -n "$XY" ] && adb shell input tap $XY; }
+# settings NAME TEXT: opens the PC part of Settings, and TEXT must be in it
+settings() { adb shell am start -n com.loudbook.app/.MainActivity --ez settings true > /dev/null; sleep 5
   SIZE=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${SIZE%x*}; H=${SIZE#*x}
-  for i in $(seq 1 14); do
-    adb shell uiautomator dump /sdcard/u.xml > /dev/null 2>&1; adb shell cat /sdcard/u.xml > "$T/u.xml"
-    grep -q "$2" "$T/u.xml" && { shot "$1"; echo "ok    settings: $2" | tee -a $R; adb shell input swipe $((W/2)) $((H*6/10)) $((W/2)) $((H*4/10)) 500; sleep 1; shot "$1-b"; adb shell input keyevent KEYCODE_BACK; sleep 1; return; }
-    adb shell input swipe $((W/2)) $((H*7/10)) $((W/2)) $((H*3/10)) 500; sleep 1
-  done; shot "$1"; echo "FAIL  settings: $2" | tee -a $R; bad=1; adb shell input keyevent KEYCODE_BACK; sleep 1; }
+  for i in $(seq 1 12); do dump; grep -q "Voice on your PC" "$T/u.xml" && break; adb shell input swipe $((W/2)) $((H*7/10)) $((W/2)) $((H*3/10)) 500; sleep 1; done
+  grep -q "▾  Voice on your PC" "$T/u.xml" || tap_on "Voice on your PC"     # (the app remembers an open part)
+  sleep 2; dump; seen=0
+  for i in 1 2 3 4 5; do
+    shot "$1-$i"; grep -q "$2" "$T/u.xml" && seen=1
+    adb shell input swipe $((W/2)) $((H*6/10)) $((W/2)) $((H*4/10)) 600; sleep 1; dump
+  done
+  if [ $seen = 1 ]; then echo "ok    settings: $2" | tee -a $R; else echo "FAIL  settings: $2" | tee -a $R; bad=1; fi
+  dump; adb shell input keyevent KEYCODE_BACK; sleep 1; }
 
 echo '## Several PCs on the emulator' > $R; echo '```' >> $R
 start main; start backup
