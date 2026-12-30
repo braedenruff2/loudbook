@@ -579,8 +579,8 @@ public class MainActivity extends Activity implements ReaderService.Listener {
     private java.util.List<PcLink.BookFile> kindleOnPc = new java.util.ArrayList<>();
 
     private PcLink pcLinkFromPrefs() {
-        if (prefs.getString("pcToken", "").isEmpty()) return null;
-        return new PcLink(prefs.getString("pcHost", ""), prefs.getInt("pcPort", PcLink.PORT), prefs.getString("pcFp", ""), prefs.getString("pcToken", ""));
+        java.util.List<PcPick.Pc> l = new PcStore(prefs).load();
+        return l.isEmpty() ? null : l.get(0).link();
     }
 
     /** Copies the chapters the PC has finished (BookCopy), saying how it goes in copyLine. */
@@ -1142,8 +1142,11 @@ public class MainActivity extends Activity implements ReaderService.Listener {
     }
 
     // ---------------------------------------------------------------- PC voice pairing
-    /** Finds the PC on the home network, then pairs with the one-time code it shows. */
+    /** Finds the PC on the home network, then pairs with the one-time code it shows. The first PC paired is the main one;
+     *  others are backups, in the order they were paired. */
     private void pairPc(Runnable refresh) {
+        final PcStore store = new PcStore(prefs);
+        final java.util.List<PcPick.Pc> have = store.load();
         LinearLayout box = vbox(dp(20), dp(8));
         TextView how = label("On the PC, run \u201cPair a phone.bat\u201d (or \u201cSet up PC voice.bat\u201d the first time). Enter the code it shows.");
         box.addView(how);
@@ -1151,8 +1154,9 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         EditText host = new EditText(this);
         host.setSingleLine(true); host.setTextColor(C_INK); host.setHint("looking\u2026");
         host.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        host.setText(prefs.getString("pcHost", ""));
         box.addView(host);
+        LinearLayout foundBox = vbox(0, 0);
+        box.addView(foundBox);
         box.addView(label("Code"));
         EditText code = new EditText(this);
         code.setSingleLine(true); code.setTextColor(C_INK); code.setHint("XXXX-XXXX-XXXX"); code.setTypeface(Typeface.MONOSPACE);
@@ -1160,16 +1164,29 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         box.addView(code);
         TextView msg = label("");
         box.addView(msg);
-        final String[] foundName = {""};
+        final java.util.Map<String, String> foundName = new java.util.concurrent.ConcurrentHashMap<>();
         new Thread(() -> {
             java.util.List<PcLink.Found> f = PcLink.discover(1500);
+            for (PcLink.Found x : f) if (x.name != null) foundName.put(x.host, x.name);
             main.post(() -> {
-                if (!f.isEmpty()) { if (host.getText().length() == 0 || !f.get(0).host.equals(host.getText().toString())) host.setText(f.get(0).host); foundName[0] = f.get(0).name; msg.setText("Found " + f.get(0).name + "."); }
-                else if (host.getText().length() == 0) msg.setText("Couldn't find the PC by itself. Type the address \u201cPair a phone\u201d shows.");
+                // (a PC not paired yet first: that's the one being added)
+                PcLink.Found pick = null;
+                for (PcLink.Found x : f) { boolean known = false; for (PcPick.Pc p : have) known |= p.fp.equals(x.fp); if (!known && pick == null) pick = x; }
+                if (pick == null && !f.isEmpty()) pick = f.get(0);
+                if (pick == null) { if (host.getText().length() == 0) msg.setText("Couldn't find the PC by itself. Type the address \u201cPair a phone\u201d shows."); return; }
+                if (host.getText().length() == 0) host.setText(pick.host);
+                boolean known = false;
+                for (PcPick.Pc p : have) known |= p.fp.equals(pick.fp);
+                msg.setText("Found " + pick.name + "." + (known ? " It's paired already: its code pairs it again. To add another PC, start Loudbook's PC voice on that one." : ""));
+                if (f.size() > 1) for (PcLink.Found x : f) {
+                    Button b = smallButton(x.name + " (" + x.host + ")");
+                    b.setOnClickListener(v -> { host.setText(x.host); msg.setText("Enter the code " + x.name + " shows."); });
+                    foundBox.addView(b);
+                }
             });
         }, "lb-find-pc").start();
         AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Pair with my PC").setView(box)
+            .setTitle(have.isEmpty() ? "Pair with my PC" : "Pair another PC").setView(box)
             .setPositiveButton("Pair", null).setNegativeButton("Cancel", null).show();
         dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String h = host.getText().toString().trim(), c = code.getText().toString().trim();
@@ -1182,14 +1199,16 @@ public class MainActivity extends Activity implements ReaderService.Listener {
             new Thread(() -> {
                 try {
                     PcLink l = PcLink.pair(fh, fport, c, Build.MANUFACTURER + " " + Build.MODEL);
-                    String name;
-                    try { name = foundName[0].isEmpty() ? fh : foundName[0]; } catch (Exception e) { name = fh; }
-                    prefs.edit().putString("pcHost", l.host).putInt("pcPort", l.port).putString("pcFp", l.fp).putString("pcToken", l.token)
-                        .putString("pcName", name).putBoolean("pcOn", true).apply();
+                    String name = foundName.get(fh);
+                    boolean ts = PcPick.tailscale(l.host);
+                    store.paired(new PcPick.Pc(l.fp, l.token, name == null ? fh : name, l.host, l.port, ts ? "" : l.host, ts ? l.host : "", name != null));
+                    prefs.edit().putBoolean("pcOn", true).apply();
+                    java.util.List<PcPick.Pc> now = store.load();
+                    final boolean backup = now.size() > 1 && !now.get(0).fp.equals(l.fp);
                     main.post(() -> {
                         try { dlg.dismiss(); } catch (Exception ignored) { }      // (the screen may have gone meanwhile)
                         if (svc != null) svc.pcChanged();
-                        onStatus("Paired with your PC. It does the reading when it's on and you're home.", false);
+                        onStatus(backup ? "Paired as a backup. It reads when " + now.get(0).label() + " doesn't answer." : "Paired with your PC. It does the reading when it's on and you're home.", false);
                         main.postDelayed(refresh, 3500);
                         refresh.run();
                     });
@@ -1371,7 +1390,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
 
     /** Someone reads a passage into the phone; the PC keeps it and reads books in that voice. */
     private void recordVoice(Runnable done) {
-        PcLink l = svc != null ? svc.voice().pcLink() : null;
+        PcLink l = svc != null ? svc.voice().mainLink() : null;           // (recorded voices are kept on the main PC)
         if (l == null) { onStatus("Pair with your PC and turn \u201cRead with my PC\u201d on first.", true); return; }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 43);
@@ -1793,7 +1812,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
             pcVoiceDel.setVisibility(rsel > 0 ? View.VISIBLE : View.GONE);
         };
         loadRecs[0] = () -> {
-            PcLink l = svc != null ? svc.voice().pcLink() : null;
+            PcLink l = svc != null ? svc.voice().mainLink() : null;
             if (l == null) return;
             new Thread(() -> {
                 try {
@@ -1818,7 +1837,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         pcRecord.setOnClickListener(v -> recordVoice(() -> loadRecs[0].run()));
         pcVoiceDel.setOnClickListener(v -> {
             int i = pcVoice.getSelectedItemPosition() - 1;
-            PcLink l = svc != null ? svc.voice().pcLink() : null;
+            PcLink l = svc != null ? svc.voice().mainLink() : null;
             if (i < 0 || i >= recs.size() || l == null) return;
             PcLink.Recorded r = recs.get(i);
             new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -1848,10 +1867,14 @@ public class MainActivity extends Activity implements ReaderService.Listener {
                 main.post(() -> { pcBooksInfo.setText(rr); pcBooks.setEnabled(true); });
             }, "lb-books").start();
         });
-        Button pcPair = smallButton(prefs.getString("pcToken", "").isEmpty() ? "Pair with my PC" : "Pair again");
-        Button pcForget = smallButton("Forget my PC");
-        box.addView(pcPair); box.addView(pcForget);
+        LinearLayout pcRows = vbox(0, 0);                          // (one row of buttons for each PC)
+        Button pcPair = smallButton("Pair with my PC");
+        Button pcCheck = smallButton("Look for my PCs now");
+        box.addView(pcRows); box.addView(pcPair); box.addView(pcCheck);
+        final PcStore pcStore = new PcStore(prefs);
+        final Runnable[] showAgain = new Runnable[1];
         Runnable showPc = () -> {
+            java.util.List<PcPick.Pc> pcs = pcStore.load();
             boolean paired = !prefs.getString("pcToken", "").isEmpty();
             pcOn.setVisibility(paired ? View.VISIBLE : View.GONE);
             pcStyle.setVisibility(paired && prefs.getBoolean("pcOn", false) ? View.VISIBLE : View.GONE);
@@ -1859,13 +1882,37 @@ public class MainActivity extends Activity implements ReaderService.Listener {
             pcRecord.setVisibility(paired && prefs.getBoolean("pcOn", false) ? View.VISIBLE : View.GONE);
             pcBooks.setVisibility(paired ? View.VISIBLE : View.GONE);
             if (!(paired && prefs.getBoolean("pcOn", false))) pcVoiceDel.setVisibility(View.GONE);
-            pcForget.setVisibility(paired ? View.VISIBLE : View.GONE);
+            pcPair.setText(paired ? "Pair another PC (a backup), or one of these again" : "Pair with my PC");
+            pcCheck.setVisibility(paired && prefs.getBoolean("pcOn", false) ? View.VISIBLE : View.GONE);
+            pcCheck.setText(pcs.size() > 1 ? "Look for my PCs now" : "Look for my PC now");
+            pcRows.removeAllViews();
+            for (int i = 0; i < pcs.size(); i++) {
+                final PcPick.Pc p = pcs.get(i);
+                if (i > 0) {
+                    Button first = smallButton("Make " + p.label() + " the main PC");
+                    first.setOnClickListener(x -> { pcStore.makeMain(p.fp); if (svc != null) svc.pcChanged(); showAgain[0].run(); main.postDelayed(showAgain[0], 4000); });
+                    pcRows.addView(first);
+                }
+                Button forget = smallButton(pcs.size() > 1 ? "Forget " + p.label() : "Forget my PC");
+                forget.setOnClickListener(x -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setMessage("Forget " + p.label() + "? To use it again you'd pair it with a new code.")
+                    .setPositiveButton("Forget", (d, w) -> {
+                        pcStore.remove(p.fp);
+                        if (pcStore.load().isEmpty()) { prefs.edit().putBoolean("pcOn", false).apply(); pcOn.setChecked(false); }
+                        if (svc != null) svc.pcChanged();
+                        showAgain[0].run(); main.postDelayed(showAgain[0], 4000);
+                    }).setNegativeButton("Keep", null).show());
+                pcRows.addView(forget);
+            }
             Voice v = svc != null ? svc.voice() : null;
-            PcLink.Health hh = v == null ? null : v.pcHealth;
+            PcPick pk = v == null ? null : v.picker();
+            PcPick.Pc cur = pk == null || !paired ? null : pk.current();
+            boolean mainNow = cur != null && cur.fp.equals(pcs.get(0).fp);
+            PcLink.Health hh = cur == null ? null : pk.health(cur);
             String nat = hh == null ? "" : hh.natural.isEmpty() ? " It has no natural voice (needs an NVIDIA graphics card), so it reads with Kokoro."
                 : hh.naturalOk ? " Natural voice: " + hh.natural + (hh.naturalSpeed > 0 ? String.format(java.util.Locale.US, ", %.1f\u00d7 faster than reading.", hh.naturalSpeed) : ".")
                 : " Its natural voice is too slow on that graphics card, so it reads with Kokoro.";
-            if (hh != null && "best".equals(prefs.getString("pcEngine", "natural"))) {
+            if (hh != null && mainNow && "best".equals(prefs.getString("pcEngine", "natural"))) {
                 // (best quality: the full Chatterbox model records the next chapters ahead; what isn't ready yet is read live)
                 nat = hh.best.isEmpty() ? " It has no natural voice (needs an NVIDIA graphics card), so it reads with Kokoro."
                     : hh.aheadLoading ? " Loading the best-quality voice on the PC…"
@@ -1875,26 +1922,46 @@ public class MainActivity extends Activity implements ReaderService.Listener {
                         hh.bestSpeed > 0 ? String.format(java.util.Locale.US, " (%.1f\u00d7 reading speed)", hh.bestSpeed) : "")
                       + (hh.aheadWaiting > 0 ? " Sentences not recorded yet are read live." : "");
             }
-            String where = v == null ? "" : v.pcOk ? "Reading on your PC now." + nat : v.pcError.length() > 0 ? "Can't reach it right now (" + v.pcError + "), so the phone reads." : "";
+            String err = pk == null || !paired ? "" : pk.error(pcs.get(0));
+            String where = cur != null ? "Reading on " + (pcs.size() > 1 ? cur.label() : "your PC") + " now." + nat
+                : !err.isEmpty() ? "Can't reach " + (pcs.size() > 1 ? "any of them" : "it") + " right now (" + err + "), so the phone reads." : "";
             String away = prefs.getString("pcAway", "");
+            if (pcs.size() > 1) {
+                // several PCs: one line each, in the order they're tried
+                boolean on = prefs.getBoolean("pcOn", false);
+                StringBuilder s = new StringBuilder(on ? (where.isEmpty() ? "" : where + "\n\n") : "Off: the phone reads.\n\n").append("Tried in this order:");
+                for (int i = 0; i < pcs.size(); i++) {
+                    PcPick.Pc p = pcs.get(i);
+                    String e = pk == null ? "" : pk.error(p);
+                    s.append("\n").append(i + 1).append(". ").append(p.label()).append(i == 0 ? " (main PC)" : " (backup)");
+                    if (on && pk != null) s.append(cur != null && cur.fp.equals(p.fp) ? ": in use" : pk.ok(p) ? ": ready" : e.isEmpty() ? "" : ": not there (" + e + ")");
+                    if (p.away.isEmpty()) s.append(". Only at home: for away from home, run \u201cUse PC voice away from home.bat\u201d on it");
+                }
+                s.append("\n").append(pcs.size() + 1).append(". This phone's own voice")
+                 .append("\n\nAudiobooks, recorded voices and the best-quality voice are only on ").append(pcs.get(0).label()).append(". A backup reads with Kokoro.");
+                pcInfo.setText(s);
+                return;
+            }
             String awayLine = away.isEmpty() ? " Away from home: run \u201cUse PC voice away from home.bat\u201d on your PC and turn on Tailscale on this phone."
                 : " Away from home it's reached through Tailscale (" + away + ") while Tailscale is on on this phone.";
             pcInfo.setText(!paired ? "Run \u201cSet up PC voice.bat\u201d on your PC (in the Loudbook-android folder), then pair here with the code it shows (on your home Wi-Fi). To use it away from home too, also run \u201cUse PC voice away from home.bat\u201d."
                 : "Paired with " + prefs.getString("pcName", "your PC") + " (" + prefs.getString("pcHost", "") + "). " + (prefs.getBoolean("pcOn", false) ? where : "Off: the phone reads.") + awayLine);
         };
+        showAgain[0] = showPc;
         showPc.run();
+        pcCheck.setOnClickListener(v -> {
+            if (svc == null) return;
+            Voice vv = svc.voice();
+            pcCheck.setEnabled(false);
+            pcInfo.setText("Looking\u2026");
+            new Thread(() -> { vv.checkPc(true); main.post(() -> { pcCheck.setEnabled(true); showPc.run(); }); }, "lb-pc-look").start();
+        });
         if (svc != null && svc.voice() != null && "best".equals(prefs.getString("pcEngine", "natural")) && prefs.getBoolean("pcOn", false)) {
             Voice vv = svc.voice();                              // (fresh numbers for how far ahead the PC is)
             new Thread(() -> { vv.checkPc(); main.post(showPc); }, "lb-pc-health").start();
         }
         pcOn.setOnCheckedChangeListener((b, on) -> { prefs.edit().putBoolean("pcOn", on).apply(); if (svc != null) svc.pcChanged(); main.postDelayed(showPc, 3500); showPc.run(); });
         pcPair.setOnClickListener(v -> pairPc(showPc));
-        pcForget.setOnClickListener(v -> {
-            prefs.edit().remove("pcToken").remove("pcFp").remove("pcHost").remove("pcName").putBoolean("pcOn", false).apply();
-            if (svc != null) svc.pcChanged();
-            pcPair.setText("Pair with my PC");
-            showPc.run();
-        });
 
         box.addView(header("Voice commands"));
         box.addView(label("Easiest: \u201cHey Google, pause\u201d, \u201cHey Google, resume\u201d, \u201cHey Google, rewind 30 seconds\u201d, \u201cHey Google, next\u201d (next sentence). Works with the screen off, even in a noisy room. Loudbook's own listening below is optional."));

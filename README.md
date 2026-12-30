@@ -89,6 +89,14 @@ voice once at home so the phone learns the PC's Tailscale address; after that, w
 reaches the PC through Tailscale by itself (about 170 MB of mobile data an hour). "Get chapters from my PC" and the
 Kindle books do the same, so files copy away from home too. The PC has to be on and awake.
 
+**Several PCs:** pair more than one (⚙ › **Pair another PC**; each PC shows its own code). The first is the main PC and the
+others are backups, for example a home lab that's always on. Each sentence is read by the first one that answers, then by
+the phone's own voice. Off, asleep and paused (its voice server stopped) are treated the same, and nothing has to be
+pressed: another PC takes over for the next sentence, and the main PC takes over again, between two sentences, once it
+answers. A PC that keeps dropping out is left for longer each time, and a sleeping PC isn't woken to see whether it's back.
+⚙ shows which PC is in use and can change the order. A backup reads with Kokoro; audiobooks, recorded voices and the
+best-quality voice stay on the main PC.
+
 **Audiobook studio:** double-click **Open audiobook studio.bat** (the PC voice has to be running). It opens a page in
 your browser, on this PC only: every book the PC records, which chapters are recorded and which are still to come, the
 book's voice (play the voice samples side by side and pick one), and each chapter's sentences: play one, record it again
@@ -120,7 +128,7 @@ Kokoro model. The model goes up once as the `voice-1` release, and each build be
 
 | | |
 |---|---|
-| `app/src/com/loudbook/app/` | `MainActivity` (browser + player screen), `ReaderService` (background playback, notification, lock-screen controls), `Voice` (Kokoro via sherpa-onnx, plus the one-time voice download), `Updater` (self-updates from GitHub releases), `Net`, `Chapter` |
+| `app/src/com/loudbook/app/` | `MainActivity` (browser + player screen), `ReaderService` (background playback, notification, lock-screen controls), `PcPick` (which paired PC reads), `Voice` (Kokoro via sherpa-onnx, plus the one-time voice download), `Updater` (self-updates from GitHub releases), `Net`, `Chapter` |
 | `app/src/com/k2fsa/sherpa/onnx/` | sherpa-onnx's Java API (v1.13.8), with an Android library loader and the asset-loading entry point |
 | `web/bridge.js` | the page script's Android side: finds the chapter, splits it into sentences, turns numbers into words, highlights |
 | `tools/bundle_web.py` | builds `app/assets/web/loudbook.js` from the extension's `sites.js`, `lib/chunk.js` and `lib/say.js` plus `web/bridge.js`, so the phone and the extension read pages identically (the built file is committed) |

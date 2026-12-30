@@ -108,65 +108,60 @@ final class Voice {
         return OfflineTtsConfig.builder().setModel(m).setMaxNumSentences(1).build();
     }
 
-    boolean ready() { return tts != null || pcOk; }
+    boolean ready() { return tts != null || pcOk(); }
     boolean localReady() { return tts != null; }
 
     // ---------------------------------------------------------------- the PC voice
     // When a PC is paired (pc-server on the PC), the speech is made there and the phone just plays
-    // it, which saves its battery. If the PC can't be reached, the phone's own voice takes over,
-    // and the PC is tried again every half minute.
+    // it, which saves its battery. If no PC can be reached, the phone's own voice takes over, and
+    // the PCs are looked for again in the background.
     private Context app;
-    volatile boolean pcOk = false;
-    volatile long pcRetryAt = 0;
-    volatile String pcError = "", lastSource = "";
-    volatile PcLink.Health pcHealth;
+    // Several PCs can be paired: the main one first, then backups (a home lab, say). PcPick decides which one reads.
+    private PcPick picker;
+    volatile String lastSource = "";
+    /** While the later parts of a sentence are made (its quotes in a second voice): stay with the PC that began it. */
+    final ThreadLocal<Boolean> midSentence = ThreadLocal.withInitial(() -> false);
 
-    void attach(Context c) { app = c.getApplicationContext(); }
+    void attach(Context c) {
+        app = c.getApplicationContext();
+        picker = new PcPick(new PcStore(app), new PcPick.Net() {
+            @Override public java.util.List<PcLink.Found> find(java.util.Set<String> wanted, int waitMs) { return PcLink.discover(waitMs, wanted); }
+            @Override public PcLink.Health health(PcLink l, int timeoutMs) throws java.io.IOException { return l.health(timeoutMs); }
+            @Override public long now() { return android.os.SystemClock.elapsedRealtime(); }
+            @Override public void background(Runnable r) { new Thread(r, "lb-find-pc").start(); }
+            @Override public void log(String line) { Log.i(TAG, "PC voice: " + line); }
+        });
+    }
+    PcPick picker() { return picker; }
     static android.content.SharedPreferences prefs(Context c) { return c.getSharedPreferences("lb", Context.MODE_PRIVATE); }
 
-    /** The paired PC, if "read with my PC" is on. */
+    /** The paired PCs, main one first; none if "read with my PC" is off. */
+    java.util.List<PcPick.Pc> pcs() {
+        if (app == null || !prefs(app).getBoolean("pcOn", false)) return new java.util.ArrayList<>();
+        return new PcStore(app).load();
+    }
+    /** The PC in use (the main one while none answers); null if none is paired or "read with my PC" is off. */
     PcLink pcLink() {
-        if (app == null) return null;
-        android.content.SharedPreferences p = prefs(app);
-        if (!p.getBoolean("pcOn", false) || p.getString("pcToken", "").isEmpty()) return null;
-        return new PcLink(p.getString("pcHost", ""), p.getInt("pcPort", PcLink.PORT), p.getString("pcFp", ""), p.getString("pcToken", ""));
+        java.util.List<PcPick.Pc> l = pcs();
+        if (l.isEmpty()) return null;
+        PcPick.Pc c = picker.current();
+        return (c != null ? c : l.get(0)).link();
     }
+    /** The main PC: recorded voices, audiobooks and the best-quality recordings are only there. */
+    PcLink mainLink() { java.util.List<PcPick.Pc> l = pcs(); return l.isEmpty() ? null : l.get(0).link(); }
+    /** Whether the main PC is the one reading (or the only one paired). */
+    boolean mainReads() {
+        java.util.List<PcPick.Pc> l = pcs();
+        if (l.isEmpty()) return false;
+        PcPick.Pc c = picker.current();
+        return c == null || c.fp.equals(l.get(0).fp);
+    }
+    /** Whether a PC answers just now. */
+    boolean pcOk() { return picker != null && !pcs().isEmpty() && picker.anyOk(); }
 
-    /** Checks the PC now (a couple of seconds at most). */
-    boolean checkPc() {
-        PcLink l = pcLink();
-        if (l == null) { pcOk = false; return false; }
-        try {
-            pcHealth = l.health(3000); pcOk = true; pcError = ""; pcRetryAt = 0;
-            // (its Tailscale address, kept for when the phone is away from home: see rediscover)
-            if (!pcHealth.away.isEmpty() && !pcHealth.away.equals(prefs(app).getString("pcAway", ""))) prefs(app).edit().putString("pcAway", pcHealth.away).apply();
-            return true;
-        }
-        catch (Exception e) { pcOk = false; pcError = String.valueOf(e.getMessage()); pcRetryAt = System.currentTimeMillis() + 30_000; rediscover(l); return false; }
-    }
-
-    /** The PC may have a new address on the home network: look for the one with our fingerprint. */
-    void rediscover(PcLink l) {
-        for (PcLink.Found f : PcLink.discover(1200)) {
-            if (f.fp != null && f.fp.equals(l.fp) && (!f.host.equals(l.host) || f.port != l.port)) {
-                prefs(app).edit().putString("pcHost", f.host).putInt("pcPort", f.port).apply();
-                pcRetryAt = 0;
-                Log.i(TAG, "PC voice moved to " + f.host);
-                return;
-            }
-        }
-        // not on the home network (away from home): through Tailscale, if the PC has it and the phone's Tailscale is on.
-        // (Back home, the search above finds the PC on the Wi-Fi again the first time Tailscale isn't on.)
-        String away = prefs(app).getString("pcAway", "");
-        if (!away.isEmpty() && !away.equals(l.host)) {
-            try {
-                new PcLink(away, l.port, l.fp, l.token).health(5000);
-                prefs(app).edit().putString("pcHost", away).apply();
-                pcRetryAt = 0;
-                Log.i(TAG, "PC voice reached through Tailscale at " + away);
-            } catch (Exception e) { Log.i(TAG, "PC voice: not reachable through Tailscale either (" + e.getMessage() + ")"); }
-        }
-    }
+    /** Looks for the PCs now (a few seconds at most). force: even one that seems to be asleep (it may wake it). */
+    boolean checkPc(boolean force) { return !pcs().isEmpty() && picker.check(force); }
+    boolean checkPc() { return checkPc(false); }
 
     /** Thrown when the PC failed and the phone's own voice isn't loaded yet. */
     static final class NeedLocal extends RuntimeException { NeedLocal(String m) { super(m); } }
@@ -206,47 +201,70 @@ final class Voice {
         long t0 = System.currentTimeMillis();
         // nothing to say (a scene break, a row of symbols): a short silence, without asking anyone
         if (!text.codePoints().anyMatch(Character::isLetterOrDigit)) return new Clip(new float[2400], 24000, speed, 0);
-        PcLink l = pcLink();
+        java.util.List<PcPick.Pc> all = pcs();
         // (the PC reads at most 2000 letters of a request and drops the rest without saying so: a longer run-on sentence is
         // read by the phone's voice, all of it)
         // (the respelled text for Kokoro too: it can come out longer than the sentence)
-        String kText = l != null ? Chapter.forKokoro(text) : null;
-        if (l != null && text.length() <= 2000 && kText.length() <= 2000 && (pcOk || System.currentTimeMillis() >= pcRetryAt)) {
-            try {
-                String engine = prefs(app).getString("pcEngine", "natural");
-                String rec = prefs(app).getString("pcVoice", "");          // a voice recorded on the PC
-                // (the PC reads with Kokoro too when asked for it or when its natural voice can't: the same respellings as the phone's)
-                PcLink.Audio a;
-                int wait = tts != null ? pcWaitMs : PC_WAIT_MS;           // (the phone's voice must be there to take over)
-                try { a = l.speak(text, kText, sid, speed, engine, rec.isEmpty() ? null : rec, wait); }
-                catch (java.io.IOException e) {
-                    String m = String.valueOf(e.getMessage());
-                    // (the recorded voice was deleted on the PC, or it has no natural voice now: that isn't the PC being down, which
-                    // sent every sentence to the phone's voice and searched the network again each time. Its own voices read instead.)
-                    if (rec.isEmpty() || !(m.startsWith("PC said 404") || m.startsWith("PC said 409"))) throw e;
-                    Log.w(TAG, "PC voice: the recorded voice can't be used (" + m + "): the PC's own voice reads");
-                    prefs(app).edit().remove("pcVoice").apply();
-                    a = l.speak(text, kText, sid, speed, engine, null, wait);
+        String kText = !all.isEmpty() ? Chapter.forKokoro(text) : null;
+        String why = "";
+        if (!all.isEmpty() && text.length() <= 2000 && kText.length() <= 2000) {
+            if (!picker.checked()) picker.check(false);
+            java.util.List<PcPick.Pc> ask = picker.toTry(midSentence.get());
+            for (int k = 0; k < ask.size(); k++) {
+                PcPick.Pc p = ask.get(k);
+                boolean main = p.fp.equals(all.get(0).fp), another = k + 1 < ask.size();
+                int wait = waitFor(k, another, tts != null, pcWaitMs);
+                PcLink l = p.link();
+                if (another) l.connectMs = 2000;                  // (another PC is there to take over at once)
+                try {
+                    String rec = main ? prefs(app).getString("pcVoice", "") : "";          // a voice recorded on the (main) PC
+                    String engine = engineFor(prefs(app).getString("pcEngine", "natural"), main, picker.health(p));
+                    // (the PC reads with Kokoro too when asked for it or when its natural voice can't: the same respellings as the phone's)
+                    PcLink.Audio a;
+                    try { a = l.speak(text, kText, sid, speed, engine, rec.isEmpty() ? null : rec, wait); }
+                    catch (java.io.IOException e) {
+                        String m = String.valueOf(e.getMessage());
+                        // (the recorded voice was deleted on the PC, or it has no natural voice now: that isn't the PC being down, which
+                        // sent every sentence to the phone's voice and searched the network again each time. Its own voices read instead.)
+                        if (rec.isEmpty() || !(m.startsWith("PC said 404") || m.startsWith("PC said 409"))) throw e;
+                        Log.w(TAG, "PC voice: the recorded voice can't be used (" + m + "): the PC's own voice reads");
+                        prefs(app).edit().remove("pcVoice").apply();
+                        a = l.speak(text, kText, sid, speed, engine, null, wait);
+                    }
+                    picker.good(p);
+                    lastSource = "pc:" + a.engine;
+                    float[] f = new float[a.pcm.length];
+                    for (int i = 0; i < f.length; i++) f[i] = a.pcm[i] / 32768f;
+                    // the natural voice comes at normal speed; the phone speeds it up as it plays
+                    return new Clip(trim(f, a.rate), a.rate, a.madeAt, System.currentTimeMillis() - t0)
+                        .from(pcSource(a.engine, rec, sid, all.size() > 1 ? p.label() : ""));
+                } catch (Exception e) {
+                    if (slowNotGone(e, wait) && (another || tts != null)) {
+                        boolean left = picker.slow(p, another);
+                        Log.i(TAG, "PC voice: " + p.label() + " gave no answer in " + wait + " ms for this sentence" + (left ? ", again: left for now" : ""));
+                        Log.i("LoudbookTest", "pc slow: " + (another ? "the next PC reads this sentence" : "the phone's voice reads the sentence wanted now"));
+                        why = " (your PC was slow to answer)";
+                        continue;
+                    }
+                    Log.w(TAG, "PC voice failed", e);
+                    picker.bad(p, String.valueOf(e.getMessage()));
                 }
-                pcOk = true; pcError = ""; lastSource = "pc:" + a.engine;
-                float[] f = new float[a.pcm.length];
-                for (int i = 0; i < f.length; i++) f[i] = a.pcm[i] / 32768f;
-                // the natural voice comes at normal speed; the phone speeds it up as it plays
-                return new Clip(trim(f, a.rate), a.rate, a.madeAt, System.currentTimeMillis() - t0).from(pcSource(a.engine, rec, sid));
-            } catch (Exception e) {
-                if (slowNotGone(e, pcWaitMs) && tts != null) {
-                    Log.i(TAG, "PC voice: no answer in " + pcWaitMs + " ms for the sentence wanted now: the phone's voice reads it");
-                    Log.i("LoudbookTest", "pc slow: the phone's voice reads the sentence wanted now");
-                    return speakHere(text, sid, speed, t0, " (your PC was slow to answer)");
-                }
-                Log.w(TAG, "PC voice failed", e);
-                pcOk = false; pcError = String.valueOf(e.getMessage());
-                pcRetryAt = System.currentTimeMillis() + 30_000;
-                new Thread(() -> rediscover(l), "lb-find-pc").start();
-                if (tts == null) throw new NeedLocal(pcError);
             }
         }
-        return speakHere(text, sid, speed, t0, "");
+        return speakHere(text, sid, speed, t0, why);
+    }
+
+    /** How long to wait for PC number k's answer: a little is kept back for the next one when there is one. */
+    static int waitFor(int k, boolean another, boolean phoneReady, int pcWaitMs) {
+        if (another) return Math.max(4500, pcWaitMs - 5000);
+        if (k > 0) return phoneReady ? Math.max(5000, pcWaitMs) : PC_WAIT_MS;
+        return phoneReady ? pcWaitMs : PC_WAIT_MS;               // (the phone's voice must be there to take over)
+    }
+    /** The voice to ask a PC for: the one chosen on the main PC; on a backup, only what it can do (usually Kokoro). */
+    static String engineFor(String chosen, boolean main, PcLink.Health h) {
+        if (main) return chosen;
+        if (h == null || !h.naturalOk || h.natural.isEmpty()) return "kokoro";
+        return "best".equals(chosen) ? "natural" : chosen;
     }
 
     /** A read timeout on a shortened wait (the PC answered the connection, it's just busy): not the PC being down. */
@@ -266,7 +284,13 @@ final class Voice {
     }
 
     /** "your PC: ..." for a sentence the PC made: its engine, and the recorded voice or Kokoro speaker asked for. */
-    static String pcSource(String engine, String rec, int sid) {
+    static String pcSource(String engine, String rec, int sid) { return pcSource(engine, rec, sid, ""); }
+    /** pc: its name, when there are several. */
+    static String pcSource(String engine, String rec, int sid, String pc) {
+        String s = pcSource1(engine, rec, sid);
+        return pc.isEmpty() ? s : "your PC " + pc + s.substring("your PC".length());
+    }
+    private static String pcSource1(String engine, String rec, int sid) {
         String e = engine == null ? "" : engine;
         boolean mine = rec != null && !rec.isEmpty();
         String who = mine ? "your recorded voice" : name(sid);

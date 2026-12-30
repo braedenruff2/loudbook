@@ -1,0 +1,54 @@
+# The app on an emulator with two paired PCs, one of them stopped and started again while it reads (test/pcs/run.sh).
+# Results go to the pcs-test release.
+name: Several PCs test
+on:
+  push:
+    branches: [main, 'try/**']
+    paths: ['app/src/com/loudbook/app/Pc*.java', 'app/src/com/loudbook/app/Voice.java', 'pc-server/loudbook_server.py', 'test/pcs/**', '.github/workflows/pcs-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  pcs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: downloads
+          key: parts-sherpa-v1.13.8-kokoro-v1_0-x86
+      - name: Get parts
+        run: bash tools/ci-parts.sh
+      - name: Build for the emulator
+        run: ABI=x86_64 LB_CODE=1 LB_NAME=emulator LB_REPO="$GITHUB_REPOSITORY" bash build.sh
+      - name: Serve the test chapter, and what the PC server needs
+        run: |
+          (cd test/chapters && nohup python3 -m http.server 8000 > /tmp/http.log 2>&1 &) ; sleep 1
+          python3 -m pip install --quiet --break-system-packages cryptography numpy soundfile
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash test/pcs/run.sh
+      - name: Publish
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f results.md ] || echo "no results" > results.md
+          cat results.md
+          gh release view pcs-test >/dev/null 2>&1 || gh release create pcs-test --latest=false --title "Several PCs test" --notes "Output of .github/workflows/pcs-test.yml"
+          gh release upload pcs-test results.md $(ls shots/*.png 2>/dev/null) --clobber
