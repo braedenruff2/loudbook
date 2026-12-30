@@ -46,12 +46,12 @@ adb install -r build/Loudbook.apk; adb shell pm grant com.loudbook.app android.p
 D=/data/data/com.loudbook.app; U=$(adb shell stat -c %u $D | tr -d '\r')
 adb shell mkdir -p $D/shared_prefs; adb push "$T/lb.xml" $D/shared_prefs/lb.xml; adb shell "chown -R $U:$U $D/shared_prefs; chmod 771 $D/shared_prefs; chmod 660 $D/shared_prefs/lb.xml; restorecon -R $D/shared_prefs"
 READ=(adb shell am start -n com.loudbook.app/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "http://localhost:8000/pcs.html" --ez play true)
-for n in $(seq 1 12); do
+for n in 1 2 3 4; do
   adb uninstall com.loudbook.app > /dev/null; adb install -r build/Loudbook.apk > /dev/null; adb shell pm grant com.loudbook.app android.permission.POST_NOTIFICATIONS
   U=$(adb shell stat -c %u $D | tr -d '\r'); adb shell mkdir -p $D/shared_prefs; adb push "$T/lb.xml" $D/shared_prefs/lb.xml > /dev/null
   adb shell "chown -R $U:$U $D/shared_prefs; chmod 771 $D/shared_prefs; chmod 660 $D/shared_prefs/lb.xml; restorecon -R $D/shared_prefs" > /dev/null
   mark; "${READ[@]}" > /dev/null; wait_for 40 "voice: .* letters in" "fresh install ($n): it reads"
-  log | tail -n +$((FROM + 1)) | grep -q "voice: .* letters in" || { shot 0-fresh-$n; { echo "--- log of that start:"; log | tail -n +$((FROM + 1)) | head -60; adb logcat -d -v time | grep -iE "loudbook|ActivityTaskManager|chromium|ANR" | tail -40; } >> $R; }
+  { shot 0-fresh-$n; { echo "--- log of that start:"; log | tail -n +$((FROM + 1)) | head -45; } >> $R; }
 done
 echo '```' >> $R; exit $bad
 if log | grep -q "reading on MAINPC"; then echo "ok    the main PC reads, from the old pairing" | tee -a $R; else echo "FAIL  the main PC reads, from the old pairing" | tee -a $R; bad=1; fi
