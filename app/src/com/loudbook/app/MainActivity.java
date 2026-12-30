@@ -1935,7 +1935,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
                     String e = pk == null ? "" : pk.error(p);
                     s.append("\n").append(i + 1).append(". ").append(p.label()).append(i == 0 ? " (main PC)" : " (backup)");
                     if (on && pk != null) s.append(cur != null && cur.fp.equals(p.fp) ? ": in use" : pk.ok(p) ? ": ready" : e.isEmpty() ? "" : ": not there (" + e + ")");
-                    if (p.away.isEmpty()) s.append(". Only at home: for away from home, run \u201cUse PC voice away from home.bat\u201d on it");
+                    if (p.away.isEmpty()) s.append(". Only at home so far: for away from home, run \u201cUse PC voice away from home.bat\u201d on it once, then tap \u201cLook for my PCs now\u201d at home");
                 }
                 s.append("\n").append(pcs.size() + 1).append(". This phone's own voice")
                  .append("\n\nAudiobooks, recorded voices and the best-quality voice are only on ").append(pcs.get(0).label()).append(". A backup reads with Kokoro.");
@@ -1954,7 +1954,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
             Voice vv = svc.voice();
             pcCheck.setEnabled(false);
             pcInfo.setText("Looking\u2026");
-            new Thread(() -> { vv.checkPc(true); main.post(() -> { pcCheck.setEnabled(true); showPc.run(); }); }, "lb-pc-look").start();
+            new Thread(() -> { vv.checkPc(true); main.post(() -> { pcCheck.setEnabled(true); showPc.run(); main.postDelayed(showPc, 6000); }); }, "lb-pc-look").start();
         });
         if (svc != null && svc.voice() != null && "best".equals(prefs.getString("pcEngine", "natural")) && prefs.getBoolean("pcOn", false)) {
             Voice vv = svc.voice();                              // (fresh numbers for how far ahead the PC is)

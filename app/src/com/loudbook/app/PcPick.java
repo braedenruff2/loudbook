@@ -50,9 +50,15 @@ final class PcPick {
         PcLink.Health health(PcLink l, int timeoutMs) throws IOException;
         long now();
         void background(Runnable r);
+        /** Waits (on a background thread). */
+        default void pause(int ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
         void log(String line);
     }
 
+    /** A PC looks its Tailscale address up only when asked, and answers without it that first time: asked again after this,
+     *  and then now and then while it has none (Tailscale may be set up on it later). */
+    static final int ASK_AGAIN_MS = 4000;
+    static final long GAP_ASK = 300_000;
     static final int FIND_MS = 1200, HEALTH_MS = 3000, AWAY_MS = 5000;
     /** Between looks for a PC that isn't there: while no PC answers at all; on the home network; through Tailscale while
      *  another PC reads. By opening a connection at home: a minute at first, then longer each time up to the last one. */
@@ -64,7 +70,7 @@ final class PcPick {
     static final int SLOW_MAX = 2;
 
     private static final class St {
-        boolean ok, resting; long since, nextTry; int drops, slow, misses; PcLink.Health health; String error = "";
+        boolean ok, resting; long since, nextTry, nextAsk; int drops, slow, misses; PcLink.Health health; String error = "";
     }
 
     private final Keep keep; private final Net net;
@@ -149,6 +155,7 @@ final class PcPick {
         if (known != null) {
             try { up(known, net.health(known.link(), HEALTH_MS)); if (!force) return true; }
             catch (Exception e) { bad(known, msg(e)); }
+            if (force) synchronized (this) { for (Pc p : keep.load()) if (st(p).ok) { st(p).nextAsk = 0; askAway(p); } }
         }
         List<Pc> want = new ArrayList<>();
         synchronized (this) { for (Pc p : pcs) if (!st(p).ok) want.add(p); }
@@ -159,6 +166,7 @@ final class PcPick {
 
     /** While something is read: whether it's time to look for a PC that wasn't there. */
     private void lookAgain(List<Pc> pcs) {
+        for (Pc p : pcs) if (st(p).ok) askAway(p);
         if (looking) return;
         List<Pc> want = new ArrayList<>();
         for (Pc p : pcs) { St s = st(p); if (!s.ok && net.now() >= s.nextTry) want.add(p); }
@@ -246,6 +254,21 @@ final class PcPick {
     private void up(Pc p, PcLink.Health h) {
         synchronized (this) { St s = st(p); if (s.ok) s.health = h; else up(s, h); }
         if (h != null && !h.away.isEmpty()) keep.update(p.fp, x -> x.away.equals(h.away) ? x : x.withAway(h.away));
+        else if (h != null) askAway(p);
+    }
+    /** Asks a PC that answers, but whose Tailscale address isn't known, for it once more, in the background. (It was asked only
+     *  when it was found, so a backup paired at home was never reached away from home until the app was opened again.) */
+    private synchronized void askAway(Pc p) {
+        St s = st(p);
+        if (!p.away.isEmpty() || net.now() < s.nextAsk) return;
+        s.nextAsk = net.now() + GAP_ASK;
+        net.background(() -> {
+            net.pause(ASK_AGAIN_MS);
+            try {
+                String a = net.health(p.link(), HEALTH_MS).away;
+                if (!a.isEmpty()) { keep.update(p.fp, x -> x.withAway(a)); net.log(p.label() + " is at " + a + " away from home"); }
+            } catch (Exception ignored) { }                      // (whether it's there is for the sentences to find out)
+        });
     }
     private void up(St s, PcLink.Health h) { s.ok = true; s.since = net.now(); s.error = ""; s.slow = 0; s.misses = 0; if (h != null) s.health = h; }
 

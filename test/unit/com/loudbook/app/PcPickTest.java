@@ -18,6 +18,8 @@ public class PcPickTest {
         List<PcPick.Pc> pcs = new ArrayList<>();
         Set<String> on = new HashSet<>();                       // fingerprints of PCs whose voice server runs
         boolean home = true, tailscale = true, udp = true;
+        boolean slowAway = false; java.util.Map<String, Integer> askedFor = new java.util.HashMap<>();   // (the first answer comes without the Tailscale address)
+        @Override public void pause(int ms) { }
         long now = 1_000_000;
         List<Runnable> later = new ArrayList<>(); boolean inline = true;
         List<String> opened = new ArrayList<>(); int asked = 0;  // connections opened (these can wake a PC), questions to the network
@@ -36,7 +38,7 @@ public class PcPickTest {
         @Override public PcLink.Health health(PcLink l, int ms) throws IOException {
             opened.add(l.fp + "@" + l.host);
             if (!reaches(l.host, l.fp)) throw new IOException("timed out");
-            PcLink.Health h = new PcLink.Health("kokoro", "", false, 0); h.away = ts(l.fp); return h;
+            PcLink.Health h = new PcLink.Health("kokoro", "", false, 0); int k = askedFor.merge(l.fp, 1, Integer::sum); h.away = !tailscale || slowAway && k == 1 ? "" : ts(l.fp); return h;
         }
         @Override public long now() { return now; }
         @Override public void background(Runnable r) { if (inline) r.run(); else later.add(r); }
@@ -140,6 +142,20 @@ public class PcPickTest {
         w.home = true; eq("home again", "phoneA", read(w, p, 60)); eq("on the Wi-Fi", "192.168.4.20", w.pcs.get(0).host);
         // the app started away from home, main off
         w = two("B"); w.home = false; p = new PcPick(w, w); eq("started away, main off", "B", say(w, p));
+
+        // a PC gives its Tailscale address only from the second answer on: both PCs' are learnt all the same, without a restart
+        // (30 Dec: a backup paired at home was never reached away from home)
+        w = new World(); w.slowAway = true; w.on.add("A"); w.on.add("B");
+        for (String x : new String[]{"A", "B"}) w.pcs.add(new PcPick.Pc(x, "t", "PC-" + x, w.lan(x), 8770, w.lan(x), "", true));
+        p = new PcPick(w, w); p.check(true);
+        eq("both addresses known", "100.70.0.1 100.70.0.2", w.pcs.get(0).away + " " + w.pcs.get(1).away);
+        w.home = false; w.on.remove("A"); say(w, p); eq("away, main off: the new backup reads", "B", read(w, p, 60));
+        // Tailscale set up on them later: learnt while reading, and at once with "Look for my PCs now"
+        w = new World(); w.tailscale = false; w.on.add("A"); w.on.add("B");
+        for (String x : new String[]{"A", "B"}) w.pcs.add(new PcPick.Pc(x, "t", "PC-" + x, w.lan(x), 8770, w.lan(x), "", true));
+        p = new PcPick(w, w); p.check(true); eq("no Tailscale yet", "", w.pcs.get(1).away);
+        w.opened.clear(); read(w, p, 1200); eq("asked now and then, not all the time (" + w.opened.size() + ")", true, w.opened.size() <= 10);
+        w.tailscale = true; p.check(true); eq("known at once when asked by hand", "100.70.0.2", w.pcs.get(1).away);
 
         // the main PC has a new address at home
         w = two("AB"); p = new PcPick(w, w); say(w, p); w.moved = "192.168.4.77";
