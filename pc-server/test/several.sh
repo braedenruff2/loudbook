@@ -29,6 +29,7 @@ while kill -0 $J 2>/dev/null; do
   sleep 0.05
 done
 wait $J; rc=$?
+grep -q "started reading for a phone" "$T/backup.log" && echo "ok   the backup says in its log when a phone starts reading with it" || { echo "FAIL the backup's log does not say that a phone started reading"; rc=1; }
 kill -CONT "${PID[main]}" "${PID[backup]}" 2>/dev/null; kill "${PID[main]}" "${PID[backup]}" ${PAIRS:-} 2>/dev/null
 [ $rc -eq 0 ] || for l in main backup; do echo "--- $l server"; tail -20 "$T/$l.log"; done
 exit $rc

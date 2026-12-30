@@ -1592,6 +1592,17 @@ class Limits:
             cls.fails[ip] = c
 
 
+class Reading:
+    """Says in the log when a phone starts using this PC to read (after 10 quiet minutes), so a backup PC's log shows when
+    the phone had to switch to it. Never what is read, or by whom."""
+    last = 0.0
+    @classmethod
+    def note(cls):
+        now = time.time()
+        if now - cls.last > 600: print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} Loudbook PC voice: started reading for a phone", flush=True)
+        cls.last = now
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "Loudbook"
     sys_version = ""
@@ -1783,6 +1794,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 try: sid = max(0, min(52, int(req.get("sid", 3)))); speed = max(0.5, min(2.5, float(req.get("speed", 1.0))))
                 except (TypeError, ValueError): return self.reply(400, {"error": "bad request"})
                 if not text.strip(): return self.reply(400, {"error": "no text"})
+                Reading.note()
                 if req.get("voice") is not None and not isinstance(req.get("voice"), str): return self.reply(400, {"error": "bad request"})
                 if req.get("engine") in ("best", "natural"): Books.remember_voice(req.get("voice") or sid)   # (for audiobooks "in the phone's voice")
                 t0 = time.time()
