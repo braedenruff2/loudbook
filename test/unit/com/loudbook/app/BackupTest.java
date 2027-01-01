@@ -65,6 +65,13 @@ public class BackupTest {
         ok(new String(Files.readAllBytes(new File(to, "books/A B\u00f6ok/0001 - X.json").toPath())).equals("mine"), "a file there already stays");
         ok(BackupFile.gather(to).size() == 4 && new File(to, "made").list().length == 2, "all files there");
 
+        // folders that can't be looked into are never taken for empty ones
+        for (File r0 : new File[]{null, new File(root, "nowhere")}) try { BackupFile.gather(r0); ok(false, "no storage: taken for empty"); } catch (IOException e) { ok(e.getMessage().contains("see its files"), "no storage: " + e.getMessage()); }
+        File odd = Files.createTempDirectory("lb3").toFile();
+        ok(BackupFile.gather(odd).isEmpty(), "a phone with no books yet is fine");
+        put(odd, "books", new byte[1]);       // (there, but its list can't be had: a file here, no permission on a phone)
+        try { BackupFile.gather(odd); ok(false, "a closed folder: taken for empty"); } catch (IOException e) { ok(e.getMessage().contains("\"books\""), "a closed folder: " + e.getMessage()); }
+
         // bad files
         for (int cut : new int[]{1, 30, 200, f.length / 2, f.length * 9 / 10}) refused(Arrays.copyOf(f, cut), "", "cut at " + cut);
         int end = new String(f, "ISO-8859-1").indexOf("end.txt") - 30;

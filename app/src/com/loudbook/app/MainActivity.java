@@ -1250,7 +1250,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
             String title, say;
             try {
                 BackupFile.Info i = Backup.save(app, to, line -> main.post(() -> d.setMessage(line + "\n\nKeep Loudbook open.")));
-                title = "Backup saved"; say = "Saved, then read back and checked: " + Backup.about(i) + ".";
+                title = "Backup saved"; say = "Saved, then read back and checked: " + Backup.about(i) + "." + Backup.warning(i);
             } catch (Throwable e) {
                 Log.w(TAG, "backup", e);
                 try { android.provider.DocumentsContract.deleteDocument(app.getContentResolver(), to); } catch (Exception ignored) { }

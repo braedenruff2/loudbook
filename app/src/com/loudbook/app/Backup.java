@@ -33,6 +33,15 @@ final class Backup {
         return i.places() + (i.places() == 1 ? " saved place, " : " saved places, ") + books.size() + (books.size() == 1 ? " book" : " books") + ", " + made + (made == 1 ? " chapter" : " chapters") + " made on the phone (" + mb(i.bytes) + ")";
     }
 
+    /** Said with "Backup saved" when he has had books here and none of their text was found (deleted, or not seen). */
+    static String warning(BackupFile.Info i) {
+        for (String n : i.names) if (n.startsWith("books/")) return "";
+        boolean had = i.settings.containsKey("bookLast");
+        Object c = i.settings.get("booksCopied");
+        if (c instanceof Set && !((Set<?>) c).isEmpty()) had = true;
+        return had ? "\n\nNo books were found to save, though you\u2019ve had some here. If your books still show in Audiobooks, don\u2019t rely on this backup: try again." : "";
+    }
+
     private static BackupFile.Progress progress(Line l, String what, long total) {
         final long[] last = {0};
         return (files, bytes) -> {
@@ -48,6 +57,7 @@ final class Backup {
     static BackupFile.Info save(Context c, Uri to, Line l) throws Exception {
         SharedPreferences prefs = c.getSharedPreferences("lb", Context.MODE_PRIVATE);
         SortedMap<String, File> files = BackupFile.gather(root(c));
+        Log.i(TAG, "backup: " + files.size() + " files to save; storage " + android.os.Environment.getExternalStorageState());
         long total = 0;
         for (File f : files.values()) total += f.length();
         BackupFile.Info w, r;

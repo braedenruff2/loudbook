@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 PKG = "com.loudbook.app"
 PREFS = f"/data/data/{PKG}/shared_prefs/lb.xml"
 FILES = f"/sdcard/Android/data/{PKG}/files"
+REAL = f"/data/media/0/Android/data/{PKG}/files"
 results, failed = [], False
 os.makedirs("shots", exist_ok=True)
 os.makedirs("work", exist_ok=True)
@@ -112,12 +113,20 @@ def main():
     for p, b in {"books/Test B\u00f6ok/0001 - One.json": b"{}", "books/Test B\u00f6ok/0002 - Two.text.json": b'{"t":"two"}',
                  "made/abc.json": b"{}", "made/abc.m4a": os.urandom(30_000_000)}.items():
         os.makedirs(os.path.dirname(f"{d}/{p}"), exist_ok=True); open(f"{d}/{p}", "wb").write(b)
-    sh(f"mkdir -p {FILES}"); adb("push", f"{d}/books", FILES + "/"); adb("push", f"{d}/made", FILES + "/")
+    # (Loudbook makes its own folder, as on a phone; made here first, by root, Loudbook isn't let into it)
+    for _ in range(60):
+        if sh(f"ls -d {FILES}", check=False).strip(): break
+        time.sleep(1)
+    print("folder:", sh(f"ls -lanZ {FILES}/..", check=False), flush=True)
+    adb("push", f"{d}/books", FILES + "/"); adb("push", f"{d}/made", FILES + "/")
     seed({**MINE, **SECRET})
+    seen = sh(f"ls -lanZ {REAL} {REAL}/books {REAL}/made; stat -c '%u:%g %a %n' {REAL} {REAL}/books", check=False)
+    results.append("note: its folders: " + " / ".join(l for l in seen.splitlines() if l.strip())[:900])
     before = sums(); ok(len(before) == 4, f"test books are on the phone ({len(before)} files)")
 
     settings_tap("^Back up$"); shot("1-save-as")
     tap(wait("^(SAVE|Save)$")); wait("^Backup saved$", 120); shot("2-saved")
+    said = " ".join(texts()); ok("1 book," in said and "1 chapter made" in said, "it says what it saved: 1 book, 1 chapter")
     full = prefs()
     zs = [l for l in sh("ls /sdcard/Download").splitlines() if l.startswith("Loudbook backup")]
     ok(len(zs) == 1, f"one backup file saved: {zs}")
@@ -130,6 +139,7 @@ def main():
     ok(os.path.getsize("work/b.zip") == size_there, f"copied off whole ({size_there} bytes)")
     with zipfile.ZipFile("work/b.zip") as z:
         ok(z.testzip() is None, "the zip is sound (Python reads it too)")
+        ok(len([n for n in z.namelist() if n.startswith("files/")]) == 4, "all 4 book files are in it")
         everything = b"".join(z.read(n) for n in z.namelist() if not n.endswith(".m4a"))
     ok(b"SECRET" not in everything and b"0.123457" not in everything and full["homeKey"][1].encode() not in everything, "no password or voice in it")
 

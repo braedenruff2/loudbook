@@ -116,19 +116,29 @@ final class BackupFile {
     }
 
     /** The files worth keeping under Loudbook's own folder (path -> file): whole ones only, no half copies. */
-    static SortedMap<String, File> gather(File root) {
+    static SortedMap<String, File> gather(File root) throws IOException {
+        if (root == null || !root.isDirectory()) throw new IOException("the phone isn't letting Loudbook see its files right now");
         SortedMap<String, File> out = new TreeMap<>();
-        File[] books = new File(root, "books").listFiles();
-        if (books != null) for (File b : books) {
-            File[] fs = b.isDirectory() ? b.listFiles() : null;
-            if (fs != null) for (File f : fs) add(out, "books/" + b.getName() + "/" + f.getName(), f);
+        for (File b : list(new File(root, "books"))) {
+            if (b.isDirectory()) for (File f : list(b)) add(out, "books/" + b.getName() + "/" + f.getName(), f);
         }
-        File[] made = new File(root, "made").listFiles();
-        if (made != null) for (File f : made) {
+        for (File f : list(new File(root, "made"))) {
             String n = f.getName(), other = n.endsWith(".m4a") ? n.substring(0, n.length() - 4) + ".json" : n.endsWith(".json") ? n.substring(0, n.length() - 5) + ".m4a" : null;
             if (other != null && new File(f.getParentFile(), other).isFile()) add(out, "made/" + n, f);   // (the sound and its timings, or neither)
         }
         return out;
+    }
+    /** A folder that is there but can't be looked into stops the backup: it was saved without its books, and said it was fine. */
+    private static File[] list(File dir) throws IOException {
+        File[] fs = dir.listFiles();
+        if (fs != null) return fs;
+        if (dir.exists() || listed(dir)) throw new IOException("the phone isn't letting Loudbook see its \"" + dir.getName() + "\" folder right now");
+        return new File[0];
+    }
+    private static boolean listed(File dir) throws IOException {
+        String[] up = dir.getParentFile().list();
+        if (up == null) throw new IOException("the phone isn't letting Loudbook see its files right now");
+        return java.util.Arrays.asList(up).contains(dir.getName());
     }
     private static void add(Map<String, File> out, String path, File f) {
         if (f.isFile() && !f.getName().contains(".part") && safePath(path)) out.put(path, f);
