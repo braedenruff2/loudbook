@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Back up and Restore on an emulator, tapped through as on the phone: back up, uninstall Loudbook, install it again,
 restore, and compare every place, setting and file. Also undo, and a backup cut short. Writes results.md and shots/."""
-import hashlib, os, re, subprocess, sys, time, zipfile
+import json, os, re, subprocess, sys, time, zipfile
 import xml.etree.ElementTree as ET
 
 PKG = "com.loudbook.app"
@@ -100,7 +100,8 @@ MINE = {
     "speed": ("float", "1.85"), "tidy": ("boolean", "false"), "fixes": ("string", "Xiao = Shyow\nQi = Chee"), "booksCopied": ("set", ["Test B\u00f6ok/0001 - One.json|2"]),
 }
 SECRET = {"cloudKey": ("string", "SECRET-key"), "voiceProfile": ("string", "0.123457,0.765431")}   # (numbers, as a real one: Settings reads it)
-HERE = {"pos:https://example.com/only-here": ("int", "5"), "speed": ("float", "1.1"), "cloudKey": ("string", "this-phones-own")}
+PHONE_STORY = '[{"fiction":"Phone Story","title":"One","url":"https://example.com/p/1","site":"web","pct":5,"at":2000,"caughtUp":true}]'
+HERE = {"shelf": ("string", PHONE_STORY), "pos:https://example.com/only-here": ("int", "5"), "speed": ("float", "1.1"), "cloudKey": ("string", "this-phones-own")}
 
 def same(now, want): return [k for k, v in want.items() if (k not in now) or (now[k][1] != (sorted(v[1]) if v[0] == "set" else v[1]) and not (v[0] == "float" and abs(float(now[k][1]) - float(v[1])) < 1e-6))]
 
@@ -144,7 +145,10 @@ def main():
     tap(wait("^(RESTORE|Restore)$")); wait("^Restored: ", 120); shot("5-restored")
     ok(sh("pidof " + PKG).strip() not in ("", pid), "Loudbook started afresh by itself")
     now = prefs()
-    bad = same(now, MINE); ok(not bad, f"every place, story and setting is back {bad}")
+    bad = same(now, {k: v for k, v in MINE.items() if k != "shelf"}); ok(not bad, f"every place and setting is back {bad}")
+    # (compared as lists: Android writes / in them as \\/)
+    shelf, want = json.loads(now["shelf"][1]), json.loads(PHONE_STORY) + json.loads(STORY)
+    ok(shelf == want, "Your stories: the backup's and this phone's, newest first, with everything about each" + ("" if shelf == want else f": {shelf}"))
     ok(now["cloudKey"][1] == "this-phones-own" and "voiceProfile" not in now, "this phone's own key is left alone")
     ok(now.get("pos:https://example.com/only-here", (0, 0))[1] == "5", "a place only this phone had stays")
     after = sums(); ok(after == before, f"every file is back, byte for byte ({len(after)})")

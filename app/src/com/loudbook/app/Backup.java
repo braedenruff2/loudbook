@@ -30,7 +30,7 @@ final class Backup {
     static String about(BackupFile.Info i) {
         Set<String> books = new HashSet<>(); int made = 0;
         for (String n : i.names) { if (n.startsWith("books/")) books.add(n.split("/")[1]); else if (n.endsWith(".m4a")) made++; }
-        return i.places() + " saved places, " + books.size() + (books.size() == 1 ? " book" : " books") + ", " + made + " chapters made on the phone (" + mb(i.bytes) + ")";
+        return i.places() + (i.places() == 1 ? " saved place, " : " saved places, ") + books.size() + (books.size() == 1 ? " book" : " books") + ", " + made + (made == 1 ? " chapter" : " chapters") + " made on the phone (" + mb(i.bytes) + ")";
     }
 
     private static BackupFile.Progress progress(Line l, String what, long total) {
