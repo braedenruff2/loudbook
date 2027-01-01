@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Back up and Restore on an emulator, tapped through as on the phone: back up, uninstall Loudbook, install it again,
+restore, and compare every place, setting and file. Also undo, and a backup cut short. Writes results.md and shots/."""
+import hashlib, os, re, subprocess, sys, time, zipfile
+import xml.etree.ElementTree as ET
+
+PKG = "com.loudbook.app"
+PREFS = f"/data/data/{PKG}/shared_prefs/lb.xml"
+FILES = f"/sdcard/Android/data/{PKG}/files"
+results, failed = [], False
+os.makedirs("shots", exist_ok=True)
+os.makedirs("work", exist_ok=True)
+
+def adb(*a, check=True):
+    r = subprocess.run(["adb", *a], capture_output=True, timeout=120)
+    if check and r.returncode: raise RuntimeError(f"adb {a}: {r.stderr.decode(errors='replace')[:300]}")
+    return r.stdout.decode(errors="replace")
+def sh(c, check=True): return adb("shell", c, check=check)
+def ok(b, what):
+    global failed
+    results.append(("pass" if b else "FAIL") + ": " + what); print(results[-1], flush=True)
+    if not b: failed = True
+def shot(n): sh("screencap -p /sdcard/s.png"); adb("pull", "/sdcard/s.png", f"shots/{n}.png")
+
+def screen():
+    for _ in range(6):
+        sh("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", check=False)
+        x = sh("cat /sdcard/ui.xml", check=False)
+        try: return list(ET.fromstring(x[x.index("<"):]).iter("node"))
+        except Exception: time.sleep(1)
+    return []
+def texts(): return [n.get("text") or n.get("content-desc") or "" for n in screen()]
+def find(pat, nodes=None):
+    for n in nodes if nodes is not None else screen():
+        for t in (n.get("text"), n.get("content-desc")):
+            if t and re.search(pat, t): return n
+def tap(n):
+    l, t, r, b = map(int, re.findall(r"\d+", n.get("bounds")))
+    sh(f"input tap {(l+r)//2} {(t+b)//2}"); time.sleep(1.5)
+def wait(pat, secs=60):
+    end = time.time() + secs
+    while time.time() < end:
+        n = find(pat)
+        if n is not None: return n
+        time.sleep(1)
+    shot("stuck"); raise RuntimeError(f"never saw {pat!r}; on screen: {[t for t in texts() if t][:40]}")
+
+def start(*extra):
+    sh(f"am start -n {PKG}/.MainActivity " + " ".join(extra)); time.sleep(6)
+def size():
+    m = re.findall(r"(\d+)x(\d+)", sh("wm size"))[-1]; return int(m[0]), int(m[1])
+def settings_tap(pat):
+    """Opens Settings, its Backup section, and taps the button."""
+    start("--ez settings true")
+    wait("^(Done|DONE)$")
+    w, h = size()
+    for _ in range(25):
+        ns = screen()
+        n = find(pat, ns)
+        if n is not None: tap(n); return
+        b = find(r"^\u25B8\s+Backup$", ns)
+        if b is not None: tap(b); continue
+        sh(f"input swipe {w//2} {h*2//3} {w//2} {h//3} 300"); time.sleep(1)
+    shot("stuck"); raise RuntimeError(f"no {pat} in Settings")
+
+def prefs():
+    out = {}
+    for e in ET.fromstring(sh("cat " + PREFS)):
+        out[e.get("name")] = (e.tag, sorted(x.text or "" for x in e) if e.tag == "set" else e.text or "" if e.tag == "string" else e.get("value"))
+    return out
+def seed(new):
+    sh("am force-stop " + PKG); time.sleep(1)
+    root = ET.fromstring(sh("cat " + PREFS))
+    for e in list(root):
+        if e.get("name") in new: root.remove(e)
+    for k, (tag, v) in new.items():
+        e = ET.SubElement(root, tag, name=k)
+        if tag == "string": e.text = v
+        elif tag == "set":
+            for x in v: ET.SubElement(e, "string").text = x
+        else: e.set("value", v)
+    ET.ElementTree(root).write("work/lb.xml", encoding="utf-8", xml_declaration=True)
+    own = sh(f"stat -c %u:%g {PREFS}").strip()
+    adb("push", "work/lb.xml", "/data/local/tmp/lb.xml")
+    sh(f"cat /data/local/tmp/lb.xml > {PREFS} && chown {own} {PREFS} && restorecon {PREFS}")
+def install():
+    adb("install", "-r", "build/Loudbook.apk")
+    sh(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
+    start()
+def sums():
+    o = sh(f"cd {FILES} && find books made -type f -exec sha256sum {{}} +", check=False)
+    return {l.split(None, 1)[1].strip(): l.split()[0] for l in o.splitlines() if len(l.split()) >= 2}
+
+U = "https://example.com/story/chapter-7?x=1&y=2"
+STORY = '[{"fiction":"Test Story","title":"Chapter 7","url":"%s","site":"web","pct":40,"at":1000,"caughtUp":false}]' % U
+MINE = {
+    "pos:" + U: ("int", "42"), "posText:" + U: ("string", "He said \"hi\" & left."), "pos:https://example.com/old": ("int", "7"),
+    "shelf": ("string", STORY), "lastUrl": ("string", U), "lastTitle": ("string", "Chapter 7"), "lastFiction": ("string", "Test Story"), "lastPct": ("int", "40"),
+    "bookAt:Test B\u00f6ok": ("string", "0001 - One.json|3.5"), "bookLast": ("string", "Test B\u00f6ok"), "bookPausedAt:Test B\u00f6ok": ("long", "1790000000000"),
+    "speed": ("float", "1.85"), "tidy": ("boolean", "false"), "fixes": ("string", "Xiao = Shyow\nQi = Chee"), "booksCopied": ("set", ["Test B\u00f6ok/0001 - One.json|2"]),
+}
+SECRET = {k: ("string", "SECRET-" + k) for k in ("cloudKey", "voiceProfile")}
+HERE = {"pos:https://example.com/only-here": ("int", "5"), "speed": ("float", "1.1"), "cloudKey": ("string", "this-phones-own")}
+
+def same(now, want): return [k for k, v in want.items() if (k not in now) or (now[k][1] != (sorted(v[1]) if v[0] == "set" else v[1]) and not (v[0] == "float" and abs(float(now[k][1]) - float(v[1])) < 1e-6))]
+
+def main():
+    adb("root"); time.sleep(3); adb("wait-for-device")
+    install()
+    d = "work/files"
+    for p, b in {"books/Test B\u00f6ok/0001 - One.json": b"{}", "books/Test B\u00f6ok/0002 - Two.text.json": b'{"t":"two"}',
+                 "made/abc.json": b"{}", "made/abc.m4a": os.urandom(30_000_000)}.items():
+        os.makedirs(os.path.dirname(f"{d}/{p}"), exist_ok=True); open(f"{d}/{p}", "wb").write(b)
+    sh(f"mkdir -p {FILES}"); adb("push", f"{d}/books", FILES + "/"); adb("push", f"{d}/made", FILES + "/")
+    seed({**MINE, **SECRET})
+    before = sums(); ok(len(before) == 4, f"test books are on the phone ({len(before)} files)")
+
+    settings_tap("^Back up$"); shot("1-save-as")
+    tap(wait("^(SAVE|Save)$")); wait("^Backup saved$", 120); shot("2-saved")
+    full = prefs()
+    zs = [l for l in sh("ls /sdcard/Download").splitlines() if l.startswith("Loudbook backup")]
+    ok(len(zs) == 1, f"one backup file saved: {zs}")
+    adb("pull", "/sdcard/Download/" + zs[0], "work/b.zip")
+    with zipfile.ZipFile("work/b.zip") as z:
+        ok(z.testzip() is None, "the zip is sound (Python reads it too)")
+        everything = b"".join(z.read(n) for n in z.namelist() if not n.endswith(".m4a"))
+    ok(b"SECRET" not in everything and full["homeKey"][1].encode() not in everything, "no password or voice in it")
+
+    # a new phone: Loudbook gone with everything it kept, then installed again
+    adb("uninstall", PKG); install()
+    ok(not sums() and not same(prefs(), {}) and ("pos:" + U) not in prefs(), "after reinstalling, nothing is there")
+    seed(HERE); was = prefs()
+    settings_tap("^Restore from a backup$")
+    def pick(name):
+        n = find(re.escape(name))
+        if n is None:                                  # (the picker opened on Recents: go to Downloads)
+            r = find("^Show roots$")
+            if r is not None: tap(r); tap(wait("^Downloads$"))
+            n = wait(re.escape(name))
+        tap(n)
+    time.sleep(2); shot("3-pick"); pick(zs[0][:24])
+    wait("^Restore this backup", 120); shot("4-confirm")
+    pid = sh("pidof " + PKG).strip()
+    tap(wait("^(RESTORE|Restore)$")); wait("^Restored: ", 120); shot("5-restored")
+    ok(sh("pidof " + PKG).strip() not in ("", pid), "Loudbook started afresh by itself")
+    now = prefs()
+    bad = same(now, MINE); ok(not bad, f"every place, story and setting is back {bad}")
+    ok(now["cloudKey"][1] == "this-phones-own" and "voiceProfile" not in now, "this phone's own key is left alone")
+    ok(now.get("pos:https://example.com/only-here", (0, 0))[1] == "5", "a place only this phone had stays")
+    after = sums(); ok(after == before, f"every file is back, byte for byte ({len(after)})")
+    tap(wait("^OK$"))
+
+    settings_tap("^Undo the last restore$"); tap(wait("^(UNDO|Undo)$")); wait("^Undone", 60); shot("6-undone")
+    now = prefs(); ok(not same(now, HERE) and ("pos:" + U) not in now, "undo puts this phone's own places back")
+    tap(wait("^OK$"))
+
+    b = open("work/b.zip", "rb").read(); open("work/cut.zip", "wb").write(b[: len(b) * 2 // 3])
+    adb("push", "work/cut.zip", "/sdcard/Download/cut-short.zip")
+    sh("content call --uri content://media --method scan_volume --arg external_primary", check=False); time.sleep(3)
+    was = prefs(); settings_tap("^Restore from a backup$"); time.sleep(2); pick("cut-short")
+    wait("^Can't use this file$", 60); shot("7-cut-short")
+    ok(not same(prefs(), {k: was[k] for k in was if k.startswith(("pos", "speed", "cloud"))}), "a backup cut short is refused and changes nothing")
+
+try: main()
+except Exception as e: ok(False, f"stopped: {e}")
+log = adb("logcat", "-d", check=False)
+ok("AndroidRuntime: Process: " + PKG not in log, "Loudbook didn't crash")
+with open("results.md", "w") as f:
+    f.write("## Back up and Restore on the emulator\n\ncommit " + os.environ.get("GITHUB_SHA", "")[:7] + "\n\n" + "\n".join("- " + r for r in results) + "\n\n```\n"
+            + "\n".join(l for l in log.splitlines() if re.search(r"backup|AndroidRuntime", l))[-6000:] + "\n```\n")
+sys.exit(1 if failed else 0)
