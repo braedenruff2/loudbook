@@ -99,7 +99,7 @@ MINE = {
     "bookAt:Test B\u00f6ok": ("string", "0001 - One.json|3.5"), "bookLast": ("string", "Test B\u00f6ok"), "bookPausedAt:Test B\u00f6ok": ("long", "1790000000000"),
     "speed": ("float", "1.85"), "tidy": ("boolean", "false"), "fixes": ("string", "Xiao = Shyow\nQi = Chee"), "booksCopied": ("set", ["Test B\u00f6ok/0001 - One.json|2"]),
 }
-SECRET = {k: ("string", "SECRET-" + k) for k in ("cloudKey", "voiceProfile")}
+SECRET = {"cloudKey": ("string", "SECRET-key"), "voiceProfile": ("string", "0.123457,0.765431")}   # (numbers, as a real one: Settings reads it)
 HERE = {"pos:https://example.com/only-here": ("int", "5"), "speed": ("float", "1.1"), "cloudKey": ("string", "this-phones-own")}
 
 def same(now, want): return [k for k, v in want.items() if (k not in now) or (now[k][1] != (sorted(v[1]) if v[0] == "set" else v[1]) and not (v[0] == "float" and abs(float(now[k][1]) - float(v[1])) < 1e-6))]
@@ -124,7 +124,7 @@ def main():
     with zipfile.ZipFile("work/b.zip") as z:
         ok(z.testzip() is None, "the zip is sound (Python reads it too)")
         everything = b"".join(z.read(n) for n in z.namelist() if not n.endswith(".m4a"))
-    ok(b"SECRET" not in everything and full["homeKey"][1].encode() not in everything, "no password or voice in it")
+    ok(b"SECRET" not in everything and b"0.123457" not in everything and full["homeKey"][1].encode() not in everything, "no password or voice in it")
 
     # a new phone: Loudbook gone with everything it kept, then installed again
     adb("uninstall", PKG); install()
@@ -167,5 +167,5 @@ log = adb("logcat", "-d", check=False)
 ok("AndroidRuntime: Process: " + PKG not in log, "Loudbook didn't crash")
 with open("results.md", "w") as f:
     f.write("## Back up and Restore on the emulator\n\ncommit " + os.environ.get("GITHUB_SHA", "")[:7] + "\n\n" + "\n".join("- " + r for r in results) + "\n\n```\n"
-            + "\n".join(l for l in log.splitlines() if re.search(r"backup|AndroidRuntime", l))[-6000:] + "\n```\n")
+            + "\n".join(l for l in log.splitlines() if re.search(r"LoudbookTest|Loudbook *:|E AndroidRuntime", l))[-6000:] + "\n```\n")
 sys.exit(1 if failed else 0)
