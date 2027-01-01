@@ -141,6 +141,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
             if (state != null && gone == null) web.restoreState(state); else web.loadUrl(homeUrl());
         }
         showLastCrash();
+        showBackupNote();
         if (VoiceCommands.crashedLastTime(this))
             main.postDelayed(() -> onStatus("Voice commands closed Loudbook while starting, so they're off for now. An update will fix it.", true), 1500);
     }
@@ -284,7 +285,7 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         // (not while the service isn't bound yet either: whether it's reading isn't known)
         boolean reading = svc == null || svc.holdsUpdate();
         // (off the main thread: install copies the whole APK into the installer's session)
-        if (!reading && !isChangingConfigurations() && Updater.readyCode(this) > 0 && Updater.mayInstall(this)) {
+        if (!reading && !Backup.busy && !isChangingConfigurations() && Updater.readyCode(this) > 0 && Updater.mayInstall(this)) {
             final android.content.Context app = getApplicationContext();
             new Thread(() -> Updater.install(app), "lb-update-install").start();
         }
@@ -1219,6 +1220,133 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         });
     }
 
+    // ---------------------------------------------------------------- back up and restore
+    private static final int PICK_BACKUP = 51, PICK_RESTORE = 52;
+
+    private void pickBackup(boolean restore) {
+        if (Backup.busy) return;
+        Intent i = new Intent(restore ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(restore ? "*/*" : "application/zip");           // (some places give a zip another type)
+        if (!restore) i.putExtra(Intent.EXTRA_TITLE, "Loudbook backup " + new java.text.SimpleDateFormat("yyyy-MM-dd HH.mm", java.util.Locale.US).format(new java.util.Date()) + ".zip");
+        Backup.busy = true;                                          // (a waiting update doesn't close Loudbook behind the file picker)
+        try { startActivityForResult(i, restore ? PICK_RESTORE : PICK_BACKUP); }
+        catch (Exception e) { Backup.busy = false; backupSays("Backup", "This phone has no app to choose a file with."); }
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != PICK_BACKUP && code != PICK_RESTORE) return;
+        Uri u = result == RESULT_OK && data != null ? data.getData() : null;
+        if (u == null) { Backup.busy = false; return; }
+        Backup.busy = true;
+        if (code == PICK_BACKUP) saveBackup(u); else checkBackup(u);
+    }
+
+    private void saveBackup(Uri to) {
+        if (svc != null) svc.saveProgress();
+        final android.content.Context app = getApplicationContext();
+        final AlertDialog d = backupWorking("Backing up");
+        new Thread(() -> {
+            String title, say;
+            try {
+                BackupFile.Info i = Backup.save(app, to, line -> main.post(() -> d.setMessage(line + "\n\nKeep Loudbook open.")));
+                title = "Backup saved"; say = "Saved, then read back and checked: " + Backup.about(i) + "." + Backup.warning(i);
+            } catch (Throwable e) {
+                Log.w(TAG, "backup", e);
+                try { android.provider.DocumentsContract.deleteDocument(app.getContentResolver(), to); } catch (Exception ignored) { }
+                title = Backup.cancel ? "Backup stopped" : "The backup didn't work";
+                say = (Backup.cancel ? "No backup was saved." : "Don't count on this file: " + e.getMessage() + ".") + " Everything on the phone is as it was.";
+            }
+            final String t = title, s = say;
+            main.post(() -> { backupDone(d); backupSays(t, s); });
+        }, "lb-backup").start();
+    }
+
+    private void checkBackup(Uri from) {
+        final android.content.Context app = getApplicationContext();
+        final AlertDialog d = backupWorking("Checking the backup");
+        new Thread(() -> {
+            try {
+                BackupFile.Info i = Backup.check(app, from, line -> main.post(() -> d.setMessage(line)));
+                main.post(() -> {
+                    backupDone(d);
+                    if (isFinishing() || isDestroyed()) return;
+                    Backup.busy = true;
+                    new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Restore this backup?")
+                        .setMessage("Made " + android.text.format.DateFormat.format("MMM d, yyyy, HH:mm", i.made) + ": " + Backup.about(i) + ".\n\n"
+                            + "Where the backup and this phone both have a place or setting, the backup's is used. Anything only on this phone stays. You can undo this in Settings. Loudbook will reopen.")
+                        .setPositiveButton("Restore", (x, w) -> restoreBackup(from, i))
+                        .setNegativeButton("Cancel", (x, w) -> Backup.busy = false)
+                        .setOnCancelListener(x -> Backup.busy = false).show();
+                });
+            } catch (Throwable e) {
+                Log.w(TAG, "backup: check", e);
+                final boolean stopped = Backup.cancel;
+                main.post(() -> { backupDone(d); if (!stopped) backupSays("Can't use this file", "Nothing was changed: " + e.getMessage() + "."); });
+            }
+        }, "lb-backup").start();
+    }
+
+    private void restoreBackup(Uri from, BackupFile.Info i) {
+        quietForRestore();
+        final android.content.Context app = getApplicationContext();
+        final AlertDialog d = backupWorking("Restoring");
+        new Thread(() -> {
+            try {
+                Backup.restore(app, from, i, line -> main.post(() -> d.setMessage(line + "\n\nKeep Loudbook open.")));
+                reopen("Restored: " + Backup.about(i) + ".");
+            } catch (Throwable e) {
+                Log.w(TAG, "backup: restore", e);
+                final boolean stopped = Backup.cancel;
+                main.post(() -> { backupDone(d); backupSays(stopped ? "Restore stopped" : "The restore didn't work",
+                    (stopped ? "" : "It stopped: " + e.getMessage() + ". ") + "Your places and settings are as they were. Books already copied in stay, and you can try again."); });
+            }
+        }, "lb-backup").start();
+    }
+
+    /** Nothing reads or makes chapters meanwhile: they'd save places and files over the restored ones. */
+    private void quietForRestore() {
+        Backup.busy = true;
+        if (svc != null) { svc.pause(); svc.saveProgress(); svc.ahead.cancel(); }
+        BookPlayer.pauseIfPlaying();
+    }
+
+    /** Starts Loudbook afresh, so nothing held in memory is saved over what was restored; the new start shows the note. */
+    private void reopen(String note) {
+        android.content.Context app = getApplicationContext();
+        app.getSharedPreferences("lb-backup", MODE_PRIVATE).edit().putString("note", note).commit();
+        app.startActivity(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        Runtime.getRuntime().exit(0);
+    }
+    private void showBackupNote() {
+        SharedPreferences p = getSharedPreferences("lb-backup", MODE_PRIVATE);
+        String n = p.getString("note", "");
+        if (n.isEmpty()) return;
+        p.edit().remove("note").apply();
+        backupSays("Backup", n);
+    }
+
+    private AlertDialog backupWorking(String title) {
+        Backup.cancel = false;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(title).setMessage("Starting\u2026").setCancelable(false)
+            .setNegativeButton("Stop", (x, w) -> Backup.cancel = true).create();
+        d.show();
+        return d;
+    }
+    private void backupDone(AlertDialog d) {
+        Backup.busy = false;
+        if (!prefs.getBoolean("readingMode", false)) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        try { d.dismiss(); } catch (Exception ignored) { }           // (the screen it was on is gone)
+    }
+    private void backupSays(String title, String text) {
+        Log.i("LoudbookTest", "backup: " + title);                   // (backup-test; never what's in it)
+        if (isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+    }
+
     // ---------------------------------------------------------------- voice commands setup
     private Runnable afterMicPermission, onMicDenied;
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
@@ -1999,6 +2127,29 @@ public class MainActivity extends Activity implements ReaderService.Listener {
         });
         teach.setOnClickListener(v -> setUpCommands(true, showCmdInfo));
         onMicDenied = () -> { cmds.setChecked(false); showCmdInfo.run(); };
+
+        // one file with his places, stories, settings and the books' text, kept where he chooses (Backup)
+        box.addView(header("Backup"));
+        box.addView(label("Keeps your place in every story and book, your settings, your books' text and the chapters made on this phone in one file, saved where you choose (Google Drive, for example). "
+            + "Not in it: passwords, your PC pairing, your taught voice, and the audiobook recordings themselves (your PC has those). The file shows what you've been reading, so keep it somewhere private."));
+        Button backUp = smallButton("Back up"), restoreB = smallButton("Restore from a backup");
+        backUp.setOnClickListener(v -> pickBackup(false));
+        restoreB.setOnClickListener(v -> pickBackup(true));
+        box.addView(backUp); box.addView(restoreB);
+        if (Backup.canUndo(this)) {
+            Button undoB = smallButton("Undo the last restore");
+            undoB.setOnClickListener(v -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setMessage("Go back to the places and settings this phone had just before the last restore? Anything you've read since then goes back too. Loudbook will reopen.")
+                .setPositiveButton("Undo", (d, w) -> {
+                    quietForRestore();
+                    new Thread(() -> {
+                        try { Backup.undo(getApplicationContext()); reopen("Undone: your places and settings are as they were before the restore."); }
+                        catch (Exception e) { Log.w(TAG, "backup: undo", e); Backup.busy = false; main.post(() -> backupSays("Couldn't undo", "Nothing was changed: " + e.getMessage() + ".")); }
+                    }, "lb-backup").start();
+                })
+                .setNegativeButton("Cancel", null).show());
+            box.addView(undoB);
+        }
 
         TextView ver = label("Version " + BuildInfo.VERSION + (Updater.enabled() ? "" : " (updates off in this build)"));
         ver.setTag("end");
