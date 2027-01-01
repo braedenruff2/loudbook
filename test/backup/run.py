@@ -107,7 +107,10 @@ HERE = {"shelf": ("string", PHONE_STORY), "pos:https://example.com/only-here": (
 def same(now, want): return [k for k, v in want.items() if (k not in now) or (now[k][1] != (sorted(v[1]) if v[0] == "set" else v[1]) and not (v[0] == "float" and abs(float(now[k][1]) - float(v[1])) < 1e-6))]
 
 def main():
-    adb("root"); time.sleep(3); adb("wait-for-device")
+    for i in range(6):                                  # (the connection was dropped as one emulator started, fb31ef0)
+        adb("root", check=False); time.sleep(4); adb("wait-for-device")
+        if sh("id -u", check=False).strip() == "0": break
+    else: raise RuntimeError("the emulator gave no root")
     install()
     d = "work/files"
     for p, b in {"books/Test B\u00f6ok/0001 - One.json": b"{}", "books/Test B\u00f6ok/0002 - Two.text.json": b'{"t":"two"}',
@@ -180,6 +183,14 @@ def main():
     was = prefs(); settings_tap("^Restore from a backup$"); time.sleep(2); pick("cut-short")
     wait("^Can't use this file$", 60); shot("7-cut-short")
     ok(not same(prefs(), {k: was[k] for k in was if k.startswith(("pos", "speed", "cloud"))}), "a backup cut short is refused and changes nothing")
+    tap(wait("^OK$"))
+
+    # its books folder there but closed to it: no backup at all, rather than one without the books (f8a3972)
+    sh(f"chown 0:0 {REAL}/books && chmod 700 {REAL}/books")
+    n = len(sh("ls /sdcard/Download").splitlines())
+    settings_tap("^Back up$"); tap(wait("^(SAVE|Save)$")); wait("^(The backup didn.t work|Backup saved)$", 120); shot("8-closed-folder")
+    said = " ".join(texts())
+    ok("didn" in said and "books" in said and len(sh("ls /sdcard/Download").splitlines()) == n, "when Loudbook can't see its books it says so and leaves no file: " + said[:200])
 
 try: main()
 except Exception as e: ok(False, f"stopped: {e}")
