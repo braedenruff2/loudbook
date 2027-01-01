@@ -121,7 +121,13 @@ def main():
     full = prefs()
     zs = [l for l in sh("ls /sdcard/Download").splitlines() if l.startswith("Loudbook backup")]
     ok(len(zs) == 1, f"one backup file saved: {zs}")
-    adb("pull", "/sdcard/Download/" + zs[0], "work/b.zip")
+    for i in range(4):                                  # (the emulator dropped this copy once, 0d07c40; what it copies is checked below)
+        r = subprocess.run(["adb", "pull", "/sdcard/Download/" + zs[0], "work/b.zip"], capture_output=True, timeout=120)
+        if r.returncode == 0: break
+        results.append(f"note: copying it off the emulator failed (try {i + 1}): {(r.stdout + r.stderr).decode(errors='replace')[-300:].strip()}")
+        time.sleep(5); adb("wait-for-device")
+    size_there = int(sh("stat -c %s '/sdcard/Download/" + zs[0] + "'"))
+    ok(os.path.getsize("work/b.zip") == size_there, f"copied off whole ({size_there} bytes)")
     with zipfile.ZipFile("work/b.zip") as z:
         ok(z.testzip() is None, "the zip is sound (Python reads it too)")
         everything = b"".join(z.read(n) for n in z.namelist() if not n.endswith(".m4a"))
