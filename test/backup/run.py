@@ -132,11 +132,11 @@ def main():
     seed(HERE); was = prefs()
     settings_tap("^Restore from a backup$")
     def pick(name):
-        n = find(re.escape(name))
+        n = find("^" + re.escape(name))
         if n is None:                                  # (the picker opened on Recents: go to Downloads)
             r = find("^Show roots$")
             if r is not None: tap(r); tap(wait("^Downloads$"))
-            n = wait(re.escape(name))
+            n = wait("^" + re.escape(name))
         tap(n)
     time.sleep(2); shot("3-pick"); pick(zs[0][:24])
     wait("^Restore this backup", 120); shot("4-confirm")
